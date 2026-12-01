@@ -29,6 +29,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -117,6 +119,15 @@ public class MainActivity extends BridgeActivity {
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setDatabaseEnabled(true);
+        // Evita enviar "X-Requested-With: com.nova.cinenova" a embeds externos
+        // (*.workers.dev, unlimplay.com, tukiplay.com): lista vacía = no se envía a ningún origen.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            try {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, new HashSet<String>());
+            } catch (Exception error) {
+                Log.w("Cinenova", "No se pudo restringir X-Requested-With", error);
+            }
+        }
         webView.addJavascriptInterface(new TvRemoteBridge(), "CinenovaTvRemote");
         if (!detectTelevisionDevice()) {
             vault = new CinenovaVault();
@@ -470,9 +481,16 @@ public class MainActivity extends BridgeActivity {
             byte[] nonce = newNonce();
             byte[] encoded = new byte[plain.length];
             crypt(plain, plain.length, encoded, 0, nonce);
-            try (FileOutputStream out = new FileOutputStream(file, false)) {
+            // Escritura atómica: un segmento a medio escribir no se toma como "ya descargado" al reanudar.
+            File temp = new File(file.getParentFile(), file.getName() + ".part");
+            try (FileOutputStream out = new FileOutputStream(temp, false)) {
                 out.write(nonce);
                 out.write(encoded);
+                out.getFD().sync();
+            }
+            if (!temp.renameTo(file)) {
+                file.delete();
+                if (!temp.renameTo(file)) throw new IOException("No se pudo guardar " + file.getName());
             }
         }
 
@@ -1042,6 +1060,8 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {
                 try { respond(socket, 500, "text/plain", new byte[0], null); } catch (Exception inner) {}
             } finally {
+                try { socket.getOutputStream().flush(); } catch (IOException ignored) {}
+                try { socket.shutdownOutput(); } catch (IOException ignored) {}
                 try { socket.close(); } catch (IOException ignored) {}
             }
         }
@@ -1126,7 +1146,9 @@ public class MainActivity extends BridgeActivity {
             writeHead(socket, partial ? 206 : 200, contentType, length,
                 partial ? "bytes " + start + "-" + end + "/" + total : null);
             if (head) return;
-            try (BufferedOutputStream out = new BufferedOutputStream(socket.getOutputStream())) {
+            // Sin try-with-resources: cerrar el stream cerraría el socket antes de shutdownOutput().
+            BufferedOutputStream out = new BufferedOutputStream(socket.getOutputStream());
+            {
                 long position = start;
                 while (position <= end) {
                     int chunk = (int) Math.min(262144L, end - position + 1);
@@ -2096,6 +2118,7 @@ public class MainActivity extends BridgeActivity {
             try { link.disconnect(); } catch (Exception ignored) {}
             if (connection == link) connection = null;
             if (inputStream == stream) inputStream = null;
+            if (cancelled) throw new IOException("Descarga cancelada");
             return output.toByteArray();
         }
 
@@ -2112,6 +2135,11 @@ public class MainActivity extends BridgeActivity {
             while ((read = stream.read(buffer)) != -1) {
                 if (cancelled) break;
                 output.write(buffer, 0, read);
+            }
+            if (cancelled) throw new IOException("Descarga cancelada");
+            long expected = link.getContentLengthLong();
+            if (expected > 0 && output.size() < expected) {
+                throw new IOException("unexpected end of stream (" + output.size() + "/" + expected + ")");
             }
             return output.toByteArray();
         }

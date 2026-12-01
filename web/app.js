@@ -152,9 +152,12 @@ function gatewayUrlOverride(){
 function gatewayEmbedSrc(type, id, season, episode){
   const base = VIDEO_GATEWAY_URL.replace(/\/+$/, "");
   if (!base) return "";
-  const path = type === "tv" ? `/embed/tv/${id}/${season}/${episode}` : `/embed/movie/${id}`;
+  const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
+  if (!numericId) return "";
+  const path = type === "tv" ? `/embed/tv/${numericId}/${Number(season) || 1}/${Number(episode) || 1}` : `/embed/movie/${numericId}`;
   const u = new URL(base + path, location.href);
   if (isTvMode) u.searchParams.set("cn_tv", "1");
+  else if (isNativeApp()) u.searchParams.set("cn_app", "1");
   return u.href;
 }
 async function applyGatewayConfig(data = {}){

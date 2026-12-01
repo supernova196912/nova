@@ -75,6 +75,7 @@ import com.getcapacitor.BridgeWebViewClient;
 
 import java.io.ByteArrayInputStream;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -123,7 +124,7 @@ public class MainActivity extends BridgeActivity {
         // (*.workers.dev, unlimplay.com, tukiplay.com): lista vacía = no se envía a ningún origen.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             try {
-                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, new HashSet<String>());
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, Collections.<String>emptySet());
             } catch (Exception error) {
                 Log.w("Cinenova", "No se pudo restringir X-Requested-With", error);
             }

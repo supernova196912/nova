@@ -107,6 +107,7 @@ public class MainActivity extends BridgeActivity {
     private String configuredGatewayHost = "";
     private CinenovaVault vault;
     private volatile StreamExtractor activeExtractor;
+    private LiveStreamBridge liveBridge;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -137,6 +138,9 @@ public class MainActivity extends BridgeActivity {
             }
         }
         webView.addJavascriptInterface(new TvRemoteBridge(), "CinenovaTvRemote");
+        // Extracción en vivo disponible en celular y Android TV (en TV no se expone CinenovaVault).
+        liveBridge = new LiveStreamBridge();
+        webView.addJavascriptInterface(liveBridge, "CinenovaLive");
         if (!detectTelevisionDevice()) {
             vault = new CinenovaVault();
             webView.addJavascriptInterface(vault, "CinenovaVault");
@@ -422,7 +426,164 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         if (vault != null) vault.shutdown();
+        if (liveBridge != null) liveBridge.shutdown();
         super.onDestroy();
+    }
+
+    /** Recibe del WebView oculto los streams detectados por JS durante la extracción en vivo. */
+    private final class LiveProbeBridge {
+        private final String itemId;
+        volatile StreamExtractor extractor;
+
+        LiveProbeBridge(String itemId) {
+            this.itemId = itemId;
+        }
+
+        @JavascriptInterface
+        public void reportDetectedStream(String reportedId, String streamUrl, String pageUrl) {
+            if (!itemId.equals(reportedId)) return;
+            String url = streamUrl == null ? "" : streamUrl.trim();
+            String lower = url.toLowerCase(Locale.ROOT);
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) return;
+            if (lower.contains("test-videos.co.uk") || lower.contains("/v1/stream/")) return;
+            Uri uri = Uri.parse(url);
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+            if (path.endsWith(".ts") || path.endsWith(".m4s")) return;
+            if (isAdHost(uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT))) return;
+            StreamInfo info = new StreamInfo();
+            info.url = url;
+            info.referer = pageUrl == null ? "" : pageUrl;
+            info.origin = liveOriginOf(info.referer);
+            info.userAgent = VAULT_USER_AGENT;
+            info.streamType = lower.contains(".mp4") && !lower.contains(".m3u8") ? "mp4" : "m3u8";
+            StreamExtractor current = extractor;
+            if (current != null) current.deliver(info);
+        }
+
+        @JavascriptInterface
+        public void reportDetectedManifest(String reportedId, String manifestContent, String baseUrl, String userAgent) {
+            if (!itemId.equals(reportedId) || manifestContent == null) return;
+            String manifest = manifestContent.replace("\uFEFF", "").trim();
+            if (!manifest.startsWith("#EXTM3U")) return;
+            String lower = manifest.toLowerCase(Locale.ROOT);
+            if (lower.contains("test-videos.co.uk") || lower.contains("/v1/stream/")) return;
+            String page = baseUrl == null ? "" : baseUrl.trim();
+            String lowerPage = page.toLowerCase(Locale.ROOT);
+            if (!lowerPage.startsWith("http://") && !lowerPage.startsWith("https://")) return;
+            StreamInfo info = new StreamInfo();
+            info.url = page;
+            info.referer = page;
+            info.origin = liveOriginOf(page);
+            String agent = userAgent == null ? "" : userAgent.trim();
+            info.userAgent = agent.isEmpty() ? VAULT_USER_AGENT : agent;
+            info.streamType = "m3u8";
+            info.manifestText = manifest;
+            StreamExtractor current = extractor;
+            if (current != null) current.deliver(info);
+        }
+    }
+
+    private static String liveOriginOf(String url) {
+        try {
+            Uri uri = Uri.parse(url == null ? "" : url);
+            if (uri.getScheme() == null || uri.getAuthority() == null) return "";
+            return uri.getScheme() + "://" + uri.getAuthority();
+        } catch (Exception error) {
+            return "";
+        }
+    }
+
+    /**
+     * Reproducción en vivo sin iframes de terceros: reutiliza el extractor oculto de descargas
+     * (silenciado, con bloqueo de ad-networks) y entrega al WebView un stream limpio vía proxy local.
+     */
+    private final class LiveStreamBridge {
+        private final ExecutorService executor = Executors.newSingleThreadExecutor();
+        private volatile StreamExtractor current;
+        private LocalVaultServer server;
+
+        private synchronized LocalVaultServer server() {
+            if (server == null || !server.isRunning()) {
+                server = new LocalVaultServer(new File(getFilesDir(), "vault"), null, null);
+                server.start();
+            }
+            return server;
+        }
+
+        @JavascriptInterface
+        public void extractLiveStream(String itemId, String tmdbId, String mediaType, int season, int episode) {
+            final String id = itemId == null ? "" : itemId.trim();
+            final String numericId = tmdbId == null ? "" : tmdbId.replaceAll("[^0-9]", "");
+            if (!id.matches("[A-Za-z0-9_-]{1,64}") || numericId.isEmpty()) {
+                notifyFailed(id);
+                return;
+            }
+            final boolean tv = "tv".equals(mediaType);
+            final int s = Math.max(1, season);
+            final int e = Math.max(1, episode);
+            String gatewayHost = configuredGatewayHost.isEmpty() ? "vg-core.novapelis.workers.dev" : configuredGatewayHost;
+            final String embedUrl = "https://" + gatewayHost + (tv
+                ? "/p/unlimplay/f/embed/tv/" + numericId + "/" + s + "/" + e
+                : "/p/unlimplay/f/embed/movie/" + numericId);
+            StreamExtractor previous = current;
+            if (previous != null) previous.destroyActiveProbe();
+            executor.execute(() -> {
+                LiveProbeBridge probeBridge = new LiveProbeBridge(id);
+                StreamExtractor extractor = new StreamExtractor(id, "", "", 14000L, true, probeBridge);
+                probeBridge.extractor = extractor;
+                current = extractor;
+                StreamInfo info;
+                try {
+                    info = extractor.extract(embedUrl);
+                } catch (Exception error) {
+                    info = null;
+                } finally {
+                    if (current == extractor) current = null;
+                }
+                if (info == null || info.url == null || info.url.isEmpty()) {
+                    Log.d("CinenovaLive", "Sin stream directo en 14 s para " + id);
+                    notifyFailed(id);
+                    return;
+                }
+                String localUrl = server().registerLive(info);
+                if (localUrl.isEmpty()) {
+                    notifyFailed(id);
+                    return;
+                }
+                JSONObject headers = new JSONObject();
+                try {
+                    headers.put("sourceUrl", info.url);
+                    headers.put("referer", info.referer == null ? "" : info.referer);
+                    headers.put("origin", info.origin == null ? "" : info.origin);
+                    headers.put("userAgent", info.userAgent == null ? "" : info.userAgent);
+                } catch (Exception ignored) {}
+                Log.d("CinenovaLive", "Stream en vivo resuelto (" + info.streamType + ") para " + id);
+                notifyJs("window.__onCinenovaLiveStreamResolved&&window.__onCinenovaLiveStreamResolved("
+                    + JSONObject.quote(id) + "," + JSONObject.quote(localUrl) + ","
+                    + JSONObject.quote(info.streamType == null ? "m3u8" : info.streamType) + ","
+                    + JSONObject.quote(headers.toString()) + ")");
+            });
+        }
+
+        private void notifyFailed(String id) {
+            notifyJs("window.__onCinenovaLiveStreamFailed&&window.__onCinenovaLiveStreamFailed("
+                + JSONObject.quote(id == null ? "" : id) + ")");
+        }
+
+        private void notifyJs(String script) {
+            runOnUiThread(() -> {
+                try {
+                    if (bridge != null && bridge.getWebView() != null) bridge.getWebView().evaluateJavascript(script, null);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        void shutdown() {
+            StreamExtractor active = current;
+            if (active != null) active.destroyActiveProbe();
+            executor.shutdownNow();
+            if (server != null) server.stop();
+        }
     }
 
     private static final String VAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -682,11 +843,32 @@ public class MainActivity extends BridgeActivity {
         private volatile CountDownLatch activeLatch;
         private volatile boolean detected;
         private final AtomicBoolean captured = new AtomicBoolean(false);
+        private final long timeoutMs;
+        private final boolean liveMode;
+        private final Object jsBridge;
+        private volatile StreamInfo delivered;
 
         StreamExtractor(String itemId, String fallbackUrl, String fallbackUrl2) {
+            this(itemId, fallbackUrl, fallbackUrl2, 36000L, false, null);
+        }
+
+        /** liveMode: solo manifiestos .m3u8/.mp4 (nunca segmentos .ts sueltos) y timeout corto. */
+        StreamExtractor(String itemId, String fallbackUrl, String fallbackUrl2,
+                        long timeoutMs, boolean liveMode, Object jsBridge) {
             this.itemId = itemId == null ? "" : itemId;
             this.fallbackUrl = fallbackUrl == null ? "" : fallbackUrl;
             this.fallbackUrl2 = fallbackUrl2 == null ? "" : fallbackUrl2;
+            this.timeoutMs = Math.max(3000L, timeoutMs);
+            this.liveMode = liveMode;
+            this.jsBridge = jsBridge;
+        }
+
+        /** Entrega un stream detectado por el puente JS y destruye el WebView oculto de inmediato. */
+        void deliver(StreamInfo info) {
+            if (info == null || !captured.compareAndSet(false, true)) return;
+            detected = true;
+            delivered = info;
+            destroyActiveProbe();
         }
 
         void markDetected() {
@@ -737,17 +919,18 @@ public class MainActivity extends BridgeActivity {
             final Runnable timeoutRunnable = () -> {
                 if (captured.get() || destroyed[0]) return;
                 destroyed[0] = true;
-                Log.d("CinenovaVault", "Timeout estricto de 36 s sin media para " + itemId);
+                Log.d("CinenovaVault", "Timeout de " + (timeoutMs / 1000) + " s sin media para " + itemId);
                 runOnUiThread(() -> destroyProbe(probeHolder[0]));
                 latch.countDown();
             };
-            timeoutHandler.postDelayed(timeoutRunnable, 36000L);
+            timeoutHandler.postDelayed(timeoutRunnable, timeoutMs);
             runOnUiThread(() -> {
                 try {
                     WebView probe = new WebView(MainActivity.this);
                     probeHolder[0] = probe;
                     activeProbe = probe;
-                    if (vault != null) probe.addJavascriptInterface(vault, "CinenovaVault");
+                    Object probeBridge = jsBridge != null ? jsBridge : vault;
+                    if (probeBridge != null) probe.addJavascriptInterface(probeBridge, "CinenovaVault");
                     WebSettings settings = probe.getSettings();
                     settings.setJavaScriptEnabled(true);
                     settings.setDomStorageEnabled(true);
@@ -823,7 +1006,7 @@ public class MainActivity extends BridgeActivity {
                                 capture(view, uri, headers, destroyed, found, latch);
                                 return super.shouldInterceptRequest(view, request);
                             }
-                            if (isVideoSegment(uri, headers)) {
+                            if (!liveMode && isVideoSegment(uri, headers)) {
                                 captureSegment(view, uri, headers, destroyed, found, latch);
                                 return super.shouldInterceptRequest(view, request);
                             }
@@ -840,7 +1023,7 @@ public class MainActivity extends BridgeActivity {
                 }
             });
             try {
-                if (!latch.await(38, TimeUnit.SECONDS)) {
+                if (!latch.await(timeoutMs + 2000L, TimeUnit.MILLISECONDS)) {
                     Log.d("CinenovaVault", "Timeout de respaldo de extracción para " + itemId);
                     runOnUiThread(() -> destroyProbe(probeHolder[0]));
                     return null;
@@ -852,7 +1035,7 @@ public class MainActivity extends BridgeActivity {
             } finally {
                 activeLatch = null;
             }
-            return found[0];
+            return found[0] != null ? found[0] : delivered;
         }
 
         void destroyActiveProbe() {
@@ -874,6 +1057,7 @@ public class MainActivity extends BridgeActivity {
             info.origin = header(headers, "Origin");
             String agent = header(headers, "User-Agent");
             info.userAgent = agent.isEmpty() ? VAULT_USER_AGENT : agent;
+            info.cookie = header(headers, "Cookie");
             String url = info.url.toLowerCase(Locale.ROOT);
             info.streamType = url.contains(".mp4") && !url.contains(".m3u8") ? "mp4" : "m3u8";
             found[0] = info;
@@ -960,6 +1144,14 @@ public class MainActivity extends BridgeActivity {
         private boolean isRealStream(Uri uri, Map<String, String> headers) {
             String url = uri.toString().toLowerCase(Locale.ROOT);
             if (isExcludedMediaUrl(url)) return false;
+            if (liveMode) {
+                String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+                if (path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".aac")) return false;
+                String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+                if (isAdHost(host)) return false;
+                return url.contains(".m3u8") || url.contains(".mp4")
+                    || isVideoMime(header(headers, "Accept"));
+            }
             boolean indexManifest = url.contains("index-")
                 && !url.endsWith(".html");
             boolean media = url.contains(".m3u8") || url.contains(".mp4") || url.contains(".mkv")
@@ -1013,6 +1205,7 @@ public class MainActivity extends BridgeActivity {
         private final ExecutorService pool = Executors.newCachedThreadPool();
         private ServerSocket serverSocket;
         private volatile boolean running;
+        private final Map<String, StreamInfo> liveSessions = new java.util.concurrent.ConcurrentHashMap<>();
 
         LocalVaultServer(File vaultDir, VaultCipher cipher, CinenovaVault vault) {
             this.vaultDir = vaultDir;
@@ -1035,6 +1228,35 @@ public class MainActivity extends BridgeActivity {
         String urlFor(String itemId) {
             if (serverSocket == null) return "";
             return "http://127.0.0.1:" + serverSocket.getLocalPort() + "/" + token + "/" + itemId + "/stream";
+        }
+
+        boolean isRunning() {
+            return running && serverSocket != null;
+        }
+
+        /** Registra un stream en vivo y devuelve su URL local (proxy con Referer/Origin/UA del embed). */
+        String registerLive(StreamInfo info) {
+            if (serverSocket == null || info == null) return "";
+            String sessionId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            liveSessions.clear(); // una sola reproducción en vivo a la vez
+            liveSessions.put(sessionId, info);
+            boolean manifestOnly = info.manifestText != null && !info.manifestText.isEmpty();
+            if (manifestOnly) return liveBase(sessionId) + "/index.m3u8";
+            return liveProxyUrl(sessionId, info.url);
+        }
+
+        private String liveBase(String sessionId) {
+            return "http://127.0.0.1:" + serverSocket.getLocalPort() + "/" + token + "/live/" + sessionId;
+        }
+
+        private String liveProxyUrl(String sessionId, String absoluteUrl) {
+            String lower = absoluteUrl.toLowerCase(Locale.ROOT);
+            String name = lower.contains(".m3u8") ? "index.m3u8" : lower.contains(".mp4") ? "media.mp4" : "media";
+            try {
+                return liveBase(sessionId) + "/" + name + "?u=" + java.net.URLEncoder.encode(absoluteUrl, "UTF-8");
+            } catch (Exception error) {
+                return "";
+            }
         }
 
         void stop() {
@@ -1081,6 +1303,10 @@ public class MainActivity extends BridgeActivity {
                     respond(socket, 404, "text/plain", new byte[0], null);
                     return;
                 }
+                if ("live".equals(parts[2])) {
+                    serveLive(socket, path, parts[3], range, head);
+                    return;
+                }
                 String itemId = parts[2];
                 if (!itemId.matches("[A-Za-z0-9_-]+")) {
                     respond(socket, 403, "text/plain", new byte[0], null);
@@ -1103,6 +1329,150 @@ public class MainActivity extends BridgeActivity {
                 try { socket.getOutputStream().flush(); } catch (IOException ignored) {}
                 try { socket.shutdownOutput(); } catch (IOException ignored) {}
                 try { socket.close(); } catch (IOException ignored) {}
+            }
+        }
+
+        private String queryParam(String path, String name) {
+            int at = path.indexOf('?');
+            if (at < 0) return "";
+            for (String pair : path.substring(at + 1).split("&")) {
+                int eq = pair.indexOf('=');
+                String key = eq >= 0 ? pair.substring(0, eq) : pair;
+                if (!name.equals(key)) continue;
+                try {
+                    return java.net.URLDecoder.decode(eq >= 0 ? pair.substring(eq + 1) : "", "UTF-8");
+                } catch (Exception error) {
+                    return "";
+                }
+            }
+            return "";
+        }
+
+        private String resolveLive(String base, String reference) {
+            try { return new URL(new URL(base), reference).toString(); } catch (Exception error) { return reference; }
+        }
+
+        private String rewriteLiveManifest(String manifest, String baseUrl, String sessionId) {
+            StringBuilder out = new StringBuilder();
+            Pattern uriAttr = Pattern.compile("URI=\"([^\"]+)\"");
+            for (String raw : manifest.replace("\uFEFF", "").split("\\r?\\n")) {
+                String line = raw.trim();
+                if (line.isEmpty()) {
+                    out.append('\n');
+                } else if (line.startsWith("#")) {
+                    Matcher matcher = uriAttr.matcher(line);
+                    StringBuffer rewritten = new StringBuffer();
+                    while (matcher.find()) {
+                        String proxied = liveProxyUrl(sessionId, resolveLive(baseUrl, matcher.group(1)));
+                        matcher.appendReplacement(rewritten, Matcher.quoteReplacement("URI=\"" + proxied + "\""));
+                    }
+                    matcher.appendTail(rewritten);
+                    out.append(rewritten).append('\n');
+                } else {
+                    out.append(liveProxyUrl(sessionId, resolveLive(baseUrl, line))).append('\n');
+                }
+            }
+            return out.toString();
+        }
+
+        /** Proxy del stream en vivo: reenvía Referer/Origin/UA/Cookie y reescribe los manifiestos HLS. */
+        private void serveLive(Socket socket, String path, String rawSession, String range, boolean head) throws IOException {
+            int queryAt = rawSession.indexOf('?');
+            String sessionId = queryAt >= 0 ? rawSession.substring(0, queryAt) : rawSession;
+            StreamInfo info = liveSessions.get(sessionId);
+            if (info == null) {
+                respond(socket, 404, "text/plain", new byte[0], null);
+                return;
+            }
+            String target = queryParam(path, "u");
+            if (target.isEmpty()) {
+                if (info.manifestText != null && !info.manifestText.isEmpty()) {
+                    byte[] body = rewriteLiveManifest(info.manifestText, info.url, sessionId).getBytes(StandardCharsets.UTF_8);
+                    writeHead(socket, 200, "application/vnd.apple.mpegurl", body.length, null);
+                    if (!head) socket.getOutputStream().write(body);
+                    socket.getOutputStream().flush();
+                    return;
+                }
+                target = info.url == null ? "" : info.url;
+            }
+            String lowerTarget = target.toLowerCase(Locale.ROOT);
+            if (!lowerTarget.startsWith("http://") && !lowerTarget.startsWith("https://")) {
+                respond(socket, 403, "text/plain", new byte[0], null);
+                return;
+            }
+            HttpURLConnection link = null;
+            try {
+                link = (HttpURLConnection) new URL(target).openConnection();
+                link.setConnectTimeout(15000);
+                link.setReadTimeout(20000);
+                link.setInstanceFollowRedirects(true);
+                link.setRequestMethod(head ? "HEAD" : "GET");
+                link.setRequestProperty("User-Agent",
+                    info.userAgent == null || info.userAgent.isEmpty() ? VAULT_USER_AGENT : info.userAgent);
+                if (info.referer != null && !info.referer.isEmpty()) link.setRequestProperty("Referer", info.referer);
+                if (info.origin != null && !info.origin.isEmpty()) link.setRequestProperty("Origin", info.origin);
+                String cookie = info.cookie == null ? "" : info.cookie;
+                if (cookie.isEmpty()) {
+                    try {
+                        String stored = CookieManager.getInstance().getCookie(target);
+                        if (stored != null) cookie = stored;
+                    } catch (Exception ignored) {}
+                }
+                if (!cookie.isEmpty()) link.setRequestProperty("Cookie", cookie);
+                if (range != null && !range.isEmpty()) link.setRequestProperty("Range", range);
+                link.setRequestProperty("Accept", "*/*");
+                int code = link.getResponseCode();
+                if (code >= 400) {
+                    respond(socket, code, "text/plain", new byte[0], null);
+                    return;
+                }
+                String type = link.getContentType() == null ? "" : link.getContentType();
+                String lowerType = type.toLowerCase(Locale.ROOT);
+                long length = link.getContentLengthLong();
+                int status = code == 206 ? 206 : 200;
+                String contentRange = link.getHeaderField("Content-Range");
+                boolean maybeManifest = lowerType.contains("mpegurl") || lowerTarget.contains(".m3u8")
+                    || (length >= 0 && length < 4L * 1024 * 1024
+                        && (lowerType.startsWith("text/") || lowerType.contains("octet-stream") || lowerType.isEmpty())
+                        && !lowerTarget.contains(".ts") && !lowerTarget.contains(".mp4"));
+                if (maybeManifest && !head) {
+                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                    try (InputStream input = link.getInputStream()) {
+                        byte[] chunk = new byte[16384];
+                        int read;
+                        while ((read = input.read(chunk)) != -1) {
+                            buffer.write(chunk, 0, read);
+                            if (buffer.size() > 8 * 1024 * 1024) break;
+                        }
+                    }
+                    byte[] bytes = buffer.toByteArray();
+                    String text = new String(bytes, StandardCharsets.UTF_8).replace("\uFEFF", "");
+                    if (text.trim().startsWith("#EXTM3U")) {
+                        String base = link.getURL() == null ? target : link.getURL().toString();
+                        byte[] body = rewriteLiveManifest(text, base, sessionId).getBytes(StandardCharsets.UTF_8);
+                        writeHead(socket, 200, "application/vnd.apple.mpegurl", body.length, null);
+                        socket.getOutputStream().write(body);
+                    } else {
+                        writeHead(socket, status, type.isEmpty() ? "application/octet-stream" : type, bytes.length, contentRange);
+                        socket.getOutputStream().write(bytes);
+                    }
+                    socket.getOutputStream().flush();
+                    return;
+                }
+                writeHead(socket, status, type.isEmpty() ? "application/octet-stream" : type, length, contentRange);
+                if (head) {
+                    socket.getOutputStream().flush();
+                    return;
+                }
+                BufferedOutputStream out = new BufferedOutputStream(socket.getOutputStream());
+                try (InputStream input = link.getInputStream()) {
+                    byte[] chunk = new byte[65536];
+                    int read;
+                    while ((read = input.read(chunk)) != -1) out.write(chunk, 0, read);
+                }
+                out.flush();
+            } finally {
+                if (link != null) link.disconnect();
             }
         }
 
@@ -1220,7 +1590,7 @@ public class MainActivity extends BridgeActivity {
             else reason = "Error";
             StringBuilder head = new StringBuilder("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
                 .append("Content-Type: ").append(contentType).append("\r\n")
-                .append("Content-Length: ").append(length).append("\r\n")
+                .append(length >= 0 ? "Content-Length: " + length + "\r\n" : "")
                 .append("Accept-Ranges: bytes\r\n")
                 .append("Access-Control-Allow-Origin: *\r\n")
                 .append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
@@ -1704,6 +2074,11 @@ public class MainActivity extends BridgeActivity {
             syncRecord(record);
             emitProgress(record, record.status);
             return result(true, null);
+        }
+
+        @JavascriptInterface
+        public void extractLiveStream(String itemId, String tmdbId, String mediaType, int season, int episode) {
+            if (liveBridge != null) liveBridge.extractLiveStream(itemId, tmdbId, mediaType, season, episode);
         }
 
         @JavascriptInterface

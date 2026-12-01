@@ -368,7 +368,7 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
   releaseGateBusy = true;
   let start;
   try { start = await postGate("/v1/stream/gate/start", gateBody(action, item)); }
-  catch(e){ releaseGateBusy = false; toast(failureMessage || "No se pudo iniciar la compuerta. Intentá de nuevo."); return false; }
+  catch(e){ releaseGateBusy = false; if (failureMessage !== false) toast(failureMessage || "No se pudo iniciar la compuerta. Intentá de nuevo."); return false; }
   return new Promise(resolve => {
     let currentStep = Number(start.currentStep) || 1;
     let totalSteps = Math.max(1, Number(start.totalSteps) || 1);
@@ -379,7 +379,7 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
     let seconds = Math.max(1, Number(start.skipAfterSeconds) || 5);
     let timer = 0, ready = false, ended = false, advancing = false, settled = false;
     openModal(`<section class="release-gate-modal">
-      <h2>${action === "renew" ? "Renovar disponibilidad" : "Preparar descarga"}</h2>
+      <h2>${action === "renew" ? "Renovar disponibilidad" : action === "play" ? "Preparando reproducción" : "Preparar descarga"}</h2>
       <p class="muted">Mirá ${action === "renew" ? "1 video" : "los 2 videos"} para continuar.</p>
       <div class="release-stage"><video id="gateVideo" autoplay playsinline title="Abrir enlace del patrocinador" style="cursor:pointer"></video>
         <div class="release-info"><span id="gateStepLabel">Anuncio 1 de ${totalSteps}</span><span id="gateCountdown">${seconds}s</span></div>
@@ -425,7 +425,7 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
         ready = false; ended = false; advancing = false;
         showStep();
       } catch(e){
-        await settle(false, failureMessage || "No se pudo completar la compuerta. Intentá de nuevo.");
+        await settle(false, failureMessage === false ? "" : (failureMessage || "No se pudo completar la compuerta. Intentá de nuevo."));
       }
     };
     const showStep = () => {
@@ -1179,6 +1179,119 @@ function playerDisplayTitle(context, season, episode){
   const episodeTitle = subtitle.startsWith(prefix) ? subtitle.slice(prefix.length).trim() : "";
   return episodeTitle ? `${base} — ${episodeTitle}` : base;
 }
+/* ---- Reproducción en vivo limpia (app nativa): extractor oculto + <video>/Hls.js, sin iframes de terceros ---- */
+let skipLivePlaybackOnce = false;
+const liveStreamWaiters = new Map();
+function liveStreamBridge(){
+  try { const v = window.CinenovaVault; if (v && typeof v.extractLiveStream === "function") return v; } catch(e) {}
+  try { const l = window.CinenovaLive; if (l && typeof l.extractLiveStream === "function") return l; } catch(e) {}
+  return null;
+}
+window.__onCinenovaLiveStreamResolved = (itemId, streamUrl, streamType, headersJson) => {
+  const done = liveStreamWaiters.get(String(itemId)); if (!done) return;
+  liveStreamWaiters.delete(String(itemId));
+  let headers = {}; try { headers = JSON.parse(headersJson || "{}"); } catch(e) {}
+  done({ ok: Boolean(streamUrl), url: String(streamUrl || ""), type: String(streamType || "m3u8"), headers });
+};
+window.__onCinenovaLiveStreamFailed = itemId => {
+  const done = liveStreamWaiters.get(String(itemId)); if (!done) return;
+  liveStreamWaiters.delete(String(itemId)); done({ ok: false });
+};
+function requestLiveStream(type, tmdbId, season, episode){
+  const bridge = liveStreamBridge();
+  if (!bridge || !tmdbId) return Promise.resolve({ ok: false });
+  const itemId = `live_${tmdbId}_${Date.now().toString(36)}`;
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { if (liveStreamWaiters.delete(itemId)) resolve({ ok: false }); }, 20000);
+    liveStreamWaiters.set(itemId, result => { clearTimeout(timer); resolve(result); });
+    try { bridge.extractLiveStream(itemId, String(tmdbId), type === "tv" ? "tv" : "movie", Number(season) || 1, Number(episode) || 1); }
+    catch(e){ liveStreamWaiters.delete(itemId); clearTimeout(timer); resolve({ ok: false }); }
+  });
+}
+function createLiveOverlay(title){
+  $(".app-player-overlay")?.remove();
+  const player = document.createElement("div");
+  player.className = "player-frame player-fullscreen app-player-overlay offline-player-overlay live-player-overlay";
+  player.dataset.title = String(title || "");
+  const hud = document.createElement("div"); hud.className = "player-hud visible";
+  const exit = document.createElement("button");
+  exit.type = "button"; exit.className = "player-exit-btn"; exit.textContent = "← Salir";
+  exit.setAttribute("aria-label", "Salir del reproductor");
+  exit.addEventListener("click", exitPlayerFullscreen);
+  hud.append(exit); player.append(hud); document.body.append(player);
+  window.CinenovaTvRemote?.setPlayerFullscreen(true);
+  return player;
+}
+function mountLivePlayer(player, result, onFail){
+  const video = document.createElement("video");
+  video.controls = true; video.autoplay = true; video.playsInline = true; video.tabIndex = 0;
+  video.setAttribute("playsinline", ""); video.preload = "auto";
+  player.prepend(video);
+  let hls = null, started = false, failed = false;
+  const watchdog = setTimeout(() => { if (!started) fail(); }, 25000);
+  const cleanup = () => { clearTimeout(watchdog); try { hls?.destroy(); } catch(e) {} hls = null; };
+  function fail(){
+    if (failed || started) return;
+    failed = true; cleanup(); player.remove(); onFail();
+  }
+  video.addEventListener("playing", () => { started = true; clearTimeout(watchdog); }, { once: true });
+  video.addEventListener("error", () => { if (!hls) fail(); });
+  const Hls = window.Hls;
+  if (result.type !== "mp4" && Hls && Hls.isSupported && Hls.isSupported()){
+    hls = new Hls({
+      maxBufferLength: 300, maxMaxBufferLength: 600, maxBufferSize: 120 * 1024 * 1024,
+      backBufferLength: 30, fragLoadingMaxRetry: 6, manifestLoadingMaxRetry: 4, levelLoadingMaxRetry: 4
+    });
+    hls.on(Hls.Events.ERROR, (_event, data) => {
+      if (!data || !data.fatal) return;
+      if (!started) return fail();
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+      else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+    });
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { try { video.play()?.catch?.(() => {}); } catch(e) {} });
+    hls.loadSource(result.url);
+    hls.attachMedia(video);
+  } else {
+    video.src = result.url;
+    try { video.play()?.catch?.(() => {}); } catch(e) {}
+  }
+  // D-Pad TV: OK/Play-Pausa alterna, ←/→ salta 10 s cuando el video tiene el foco.
+  video.addEventListener("keydown", event => {
+    const key = event.key;
+    if (key === "Enter" || key === "MediaPlayPause" || key === " "){
+      event.preventDefault(); event.stopPropagation();
+      if (video.paused) video.play()?.catch?.(() => {}); else video.pause();
+    } else if (key === "ArrowLeft" || key === "ArrowRight"){
+      event.preventDefault(); event.stopPropagation();
+      try { video.currentTime = Math.max(0, video.currentTime + (key === "ArrowRight" ? 10 : -10)); } catch(e) {}
+      showPlayerHud();
+    }
+  });
+  new MutationObserver((_records, observer) => {
+    if (!player.isConnected){ cleanup(); observer.disconnect(); }
+  }).observe(document.body, { childList: true });
+  requestAnimationFrame(() => video.focus({ preventScroll: true }));
+}
+async function startLivePlayback(id, type, season, episode, metadata, title){
+  const fallback = () => { skipLivePlaybackOnce = true; startDetailPlayback(id, type, season, episode, metadata); };
+  const mediaType = type === "tv" ? "tv" : "movie";
+  const extraction = requestLiveStream(mediaType, id, season, episode);
+  const gateItem = { tmdbId: Number(id) || 0, mediaType, season: Number(season) || 1, episode: Number(episode) || 1 };
+  let released = false;
+  const gateOk = await runReleaseGate("play", gateItem, async () => { released = true; return true; }, false);
+  if (!gateOk || !released) return fallback(); // sin compuerta propia: el iframe del Gateway trae la suya
+  const player = createLiveOverlay(title);
+  const loader = document.createElement("div");
+  loader.className = "player-loader"; loader.setAttribute("aria-live", "polite");
+  loader.innerHTML = '<div class="spinner"></div><span>Cargando reproductor…</span>';
+  player.append(loader);
+  const result = await extraction;
+  loader.remove();
+  if (!player.isConnected) return; // el usuario salió mientras se resolvía
+  if (!result.ok || !result.url){ player.remove(); return fallback(); }
+  mountLivePlayer(player, result, fallback);
+}
+
 function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}){
   const numericId = String(id).match(/^\d+/)?.[0] || "";
   if (!numericId) return toast("No se pudo identificar este título.");
@@ -1197,6 +1310,11 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}){
   if (gatewayOverlay){
     playerURL.searchParams.set("title", displayTitle);
     playerURL.searchParams.set(isTvMode ? "cn_tv" : "cn_app", "1");
+  }
+  const skipLive = skipLivePlaybackOnce; skipLivePlaybackOnce = false;
+  if (overlayPlayback && gatewaySrc && isNativeApp() && !skipLive && liveStreamBridge()){
+    startLivePlayback(id, type, season, episode, metadata, displayTitle);
+    return;
   }
   document.body.classList.toggle("gateway-player-active", gatewayOverlay);
   const src = playerURL.href;

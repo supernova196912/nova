@@ -1004,6 +1004,10 @@ public class MainActivity extends BridgeActivity {
                     new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
                 String requestLine = reader.readLine();
                 if (requestLine == null) return;
+                if (requestLine.startsWith("OPTIONS ")) {
+                    respond(socket, 204, "text/plain", new byte[0], null);
+                    return;
+                }
                 String range = null;
                 String line;
                 while ((line = reader.readLine()) != null && !line.isEmpty()) {
@@ -1067,7 +1071,16 @@ public class MainActivity extends BridgeActivity {
                     } else if (entry.startsWith("#")) {
                         playlist.append(entry).append('\n');
                     } else {
-                        playlist.append(base).append("/seg/").append(entry).append('\n');
+                        String cleanName = entry;
+                        int slash = cleanName.lastIndexOf('/');
+                        if (slash >= 0) cleanName = cleanName.substring(slash + 1);
+                        int query = cleanName.indexOf('?');
+                        if (query >= 0) cleanName = cleanName.substring(0, query);
+                        int fragment = cleanName.indexOf('#');
+                        if (fragment >= 0) cleanName = cleanName.substring(0, fragment);
+                        if (cleanName.matches("seg_[0-9]+\\.ts")) {
+                            playlist.append(base).append("/seg/").append(cleanName).append('\n');
+                        }
                     }
                 }
                 byte[] body = head ? new byte[0] : playlist.toString().getBytes(StandardCharsets.UTF_8);
@@ -1139,6 +1152,7 @@ public class MainActivity extends BridgeActivity {
             if (status == 200) reason = "OK";
             else if (status == 206) reason = "Partial Content";
             else if (status == 403) reason = "Forbidden";
+            else if (status == 204) reason = "No Content";
             else if (status == 404) reason = "Not Found";
             else if (status == 416) reason = "Range Not Satisfiable";
             else reason = "Error";
@@ -1146,6 +1160,9 @@ public class MainActivity extends BridgeActivity {
                 .append("Content-Type: ").append(contentType).append("\r\n")
                 .append("Content-Length: ").append(length).append("\r\n")
                 .append("Accept-Ranges: bytes\r\n")
+                .append("Access-Control-Allow-Origin: *\r\n")
+                .append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+                .append("Access-Control-Allow-Headers: Range\r\n")
                 .append("Cache-Control: no-store\r\n")
                 .append("Connection: close\r\n");
             if (contentRange != null) head.append("Content-Range: ").append(contentRange).append("\r\n");
@@ -1546,7 +1563,9 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String resumeDownload(String itemId) {
             DownloadRecord record = findRecord(itemId);
-            if (record == null || !"paused".equals(record.status)) return result(false, "invalid_state");
+            if (record == null || (!"paused".equals(record.status) && !"error".equals(record.status))) {
+                return result(false, "invalid_state");
+            }
             try {
                 StreamInfo info = StreamInfo.fromJson(new JSONObject(readText(
                     new File(new File(vaultDir, itemId), "source.json"))));
@@ -1739,34 +1758,33 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void run() {
             try {
-                File directory = new File(owner.vaultDir, record.itemId);
-                if (!directory.exists()) directory.mkdirs();
-                Log.d("CinenovaVault", "Iniciando descarga " + info.streamType + " para " + record.itemId);
-                owner.emitProgress(record, "downloading", "downloading");
-                if ("m3u8".equals(info.streamType)) {
-                    downloadHls(directory);
-                } else {
-                    downloadMp4(directory);
-                    record.streamType = "mp4";
-                }
-                if (cancelled) return;
-                record.status = "ready";
-                record.progress = 100;
-                record.bytesDownloaded = Math.max(record.bytesDownloaded, record.totalBytes);
-                record.downloadedAt = System.currentTimeMillis();
-                record.expiresAt = record.downloadedAt + VAULT_DAY_MS;
-                record.errorReason = "";
-                owner.syncRecord(record);
-                owner.emitProgress(record, "ready");
-            } catch (Exception error) {
-                if (!cancelled) {
-                    String reason = error.getMessage();
-                    if (reason == null || reason.isEmpty()) reason = "Error de descarga";
-                    Log.d("CinenovaVault", "Descarga fallida " + record.itemId + ": " + reason);
-                    record.status = "error";
-                    record.errorReason = reason;
-                    owner.syncRecord(record);
-                    owner.emitProgress(record, "error", "error");
+                int fullRetries = 0;
+                while (!cancelled) {
+                    try {
+                        downloadOnce();
+                        return;
+                    } catch (Exception error) {
+                        if (cancelled) return;
+                        String reason = error.getMessage();
+                        if (reason == null || reason.isEmpty()) reason = "Error de descarga";
+                        if (fullRetries < 2) {
+                            fullRetries += 1;
+                            long wait = fullRetries == 1 ? 5000L : 15000L;
+                            Log.d("CinenovaVault", "Reintento completo " + fullRetries + " para " + record.itemId + ": " + reason);
+                            record.status = "downloading";
+                            record.errorReason = "";
+                            owner.syncRecord(record);
+                            owner.emitProgress(record, "downloading", "downloading");
+                            if (!waitRetry(wait)) return;
+                            continue;
+                        }
+                        Log.d("CinenovaVault", "Descarga fallida " + record.itemId + ": " + reason);
+                        record.status = "error";
+                        record.errorReason = reason;
+                        owner.syncRecord(record);
+                        owner.emitProgress(record, "error", "error");
+                        return;
+                    }
                 }
             } finally {
                 closeInput();
@@ -1776,6 +1794,41 @@ public class MainActivity extends BridgeActivity {
                     if (owner.tasks.get(record.itemId) == this) owner.tasks.remove(record.itemId);
                 }
                 owner.releaseWakeIfIdle();
+            }
+        }
+
+        private void downloadOnce() throws Exception {
+            File directory = new File(owner.vaultDir, record.itemId);
+            if (!directory.exists()) directory.mkdirs();
+            Log.d("CinenovaVault", "Iniciando descarga " + info.streamType + " para " + record.itemId);
+            record.status = "downloading";
+            record.errorReason = "";
+            owner.syncRecord(record);
+            owner.emitProgress(record, "downloading", "downloading");
+            if ("m3u8".equals(info.streamType)) {
+                downloadHls(directory);
+            } else {
+                downloadMp4(directory);
+                record.streamType = "mp4";
+            }
+            if (cancelled) return;
+            record.status = "ready";
+            record.progress = 100;
+            record.bytesDownloaded = Math.max(record.bytesDownloaded, record.totalBytes);
+            record.downloadedAt = System.currentTimeMillis();
+            record.expiresAt = record.downloadedAt + VAULT_DAY_MS;
+            record.errorReason = "";
+            owner.syncRecord(record);
+            owner.emitProgress(record, "ready");
+        }
+
+        private boolean waitRetry(long millis) {
+            try {
+                Thread.sleep(millis);
+                return !cancelled;
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return false;
             }
         }
 
@@ -1850,6 +1903,8 @@ public class MainActivity extends BridgeActivity {
         }
 
         private void downloadHls(File directory) throws IOException {
+            record.bytesDownloaded = 0;
+            record.totalBytes = 0;
             if (info.autoSegments) { downloadAutoHls(directory); return; }
             boolean embedded = info.manifestText != null && !info.manifestText.isEmpty();
             String playlist = embedded ? info.manifestText : fetchText(info.url);
@@ -1859,20 +1914,35 @@ public class MainActivity extends BridgeActivity {
             if (playlist.contains("#EXT-X-STREAM-INF")) {
                 String[] lines = playlist.split("\\r?\\n");
                 String variant = null;
+                long bestScore = -1;
                 for (int position = 0; position < lines.length; position += 1) {
-                    if (!lines[position].trim().startsWith("#EXT-X-STREAM-INF")) continue;
+                    String info = lines[position].trim();
+                    if (!info.startsWith("#EXT-X-STREAM-INF")) continue;
+                    String candidate = null;
                     for (int next = position + 1; next < lines.length; next += 1) {
-                        String candidate = lines[next].trim();
-                        if (!candidate.isEmpty() && !candidate.startsWith("#")) {
-                            variant = resolve(baseUrl, candidate);
-                            break;
-                        }
+                        String possible = lines[next].trim();
+                        if (!possible.isEmpty() && !possible.startsWith("#")) { candidate = possible; break; }
                     }
-                    break;
+                    if (candidate == null) continue;
+                    long bandwidth = 0;
+                    Matcher bandwidthMatch = Pattern.compile("BANDWIDTH=(\\d+)").matcher(info);
+                    if (bandwidthMatch.find()) {
+                        try { bandwidth = Long.parseLong(bandwidthMatch.group(1)); } catch (Exception ignored) {}
+                    }
+                    long area = 0;
+                    Matcher resolutionMatch = Pattern.compile("RESOLUTION=(\\d+)x(\\d+)").matcher(info);
+                    if (resolutionMatch.find()) {
+                        try {
+                            area = Long.parseLong(resolutionMatch.group(1)) * Long.parseLong(resolutionMatch.group(2));
+                        } catch (Exception ignored) {}
+                    }
+                    long score = bandwidth * 10 + area;
+                    if (score > bestScore) { bestScore = score; variant = resolve(baseUrl, candidate); }
                 }
                 if (variant != null && !variant.equals(baseUrl)) {
                     baseUrl = variant;
                     playlist = fetchText(variant);
+                    Log.d("CinenovaVault", "Variante HLS elegida: " + variant);
                 }
             }
             String[] lines = playlist.split("\\r?\\n");
@@ -1881,7 +1951,7 @@ public class MainActivity extends BridgeActivity {
                 if (!line.startsWith("#EXT-X-KEY") || !line.toUpperCase(Locale.ROOT).contains("METHOD=AES-128")) continue;
                 String uri = attribute(line, "URI");
                 if (uri != null && !uri.isEmpty()) {
-                    byte[] key = fetchBytes(resolve(baseUrl, uri));
+                    byte[] key = fetchBytesWithRetries(resolve(baseUrl, uri));
                     if (key.length > 0) owner.cipher.writeEncrypted(new File(directory, "key.bin.cnv"), key);
                 }
             }
@@ -1899,9 +1969,16 @@ public class MainActivity extends BridgeActivity {
                 if (line.startsWith("#EXT-X-KEY")) {
                     localLines.add(line.replaceAll("URI=\"[^\"]*\"", "URI=\"key\""));
                 } else if (!line.isEmpty() && !line.startsWith("#")) {
-                    byte[] segment = fetchBytes(resolve(baseUrl, line));
                     String name = String.format(Locale.ROOT, "seg_%05d.ts", index++);
-                    owner.cipher.writeEncrypted(new File(directory, name + ".cnv"), segment);
+                    File existing = new File(directory, name + ".cnv");
+                    if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH) {
+                        record.bytesDownloaded += existing.length() - VAULT_NONCE_LENGTH;
+                        record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
+                        localLines.add(name);
+                        continue;
+                    }
+                    byte[] segment = fetchBytesWithRetries(resolve(baseUrl, line));
+                    owner.cipher.writeEncrypted(existing, segment);
                     record.bytesDownloaded += segment.length;
                     record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
                     record.progress = totalSegments > 0
@@ -1949,10 +2026,18 @@ public class MainActivity extends BridgeActivity {
                 if (cancelled) return;
                 String formatted = String.format(Locale.ROOT, "%0" + width + "d", number);
                 String url = prefix + formatted + suffix + query;
+                String name = String.format(Locale.ROOT, "seg_%05d.ts", index++);
+                File existing = new File(directory, name + ".cnv");
+                if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH) {
+                    lines.add("#EXTINF:1.0,");
+                    lines.add(name);
+                    record.bytesDownloaded += existing.length() - VAULT_NONCE_LENGTH;
+                    record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
+                    continue;
+                }
                 byte[] segment = fetchBytesOptional(url);
                 if (segment == null || segment.length == 0) break;
-                String name = String.format(Locale.ROOT, "seg_%05d.ts", index++);
-                owner.cipher.writeEncrypted(new File(directory, name + ".cnv"), segment);
+                owner.cipher.writeEncrypted(existing, segment);
                 lines.add("#EXTINF:1.0,");
                 lines.add(name);
                 record.bytesDownloaded += segment.length;
@@ -1973,6 +2058,23 @@ public class MainActivity extends BridgeActivity {
                 playlist.toString().getBytes(StandardCharsets.UTF_8));
             record.streamType = "m3u8";
             if (record.totalBytes <= 0) record.totalBytes = record.bytesDownloaded;
+        }
+
+        private byte[] fetchBytesWithRetries(String url) throws IOException {
+            IOException last = null;
+            for (int attempt = 0; attempt < 4; attempt += 1) {
+                if (attempt > 0) {
+                    long wait = attempt == 1 ? 1500L : attempt == 2 ? 3000L : 5000L;
+                    if (!waitRetry(wait)) throw new IOException("Descarga cancelada");
+                }
+                try {
+                    return fetchBytes(url);
+                } catch (IOException error) {
+                    last = error;
+                    closeInput();
+                }
+            }
+            throw last == null ? new IOException("Error de segmento") : last;
         }
 
         private byte[] fetchBytesOptional(String url) throws IOException {

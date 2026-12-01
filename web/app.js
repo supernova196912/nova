@@ -27,6 +27,23 @@ const RENEW_OFFLINE_MESSAGE = "Conéctate a internet unos segundos para ver 1 an
 let offlineDownloads = [];
 let releaseGateBusy = false;
 let downloadTicker = 0;
+function configurePlayerHlsBuffer(){
+  const apply = Hls => {
+    if (!Hls) return Hls;
+    const config = Hls.DefaultConfig || {};
+    config.maxBufferLength = 300;
+    config.maxMaxBufferLength = 600;
+    config.maxBufferSize = 120 * 1024 * 1024;
+    Hls.DefaultConfig = config;
+    return Hls;
+  };
+  if (window.Hls) apply(window.Hls);
+  try {
+    let value = window.Hls;
+    Object.defineProperty(window, "Hls", { configurable: true, get: () => value, set: next => { value = apply(next); } });
+  } catch(e) {}
+}
+configurePlayerHlsBuffer();
 const app = $("#app");
 const KIDS_MODE_KEY = "cinenova-kids-mode";
 const KIDS_PIN_KEY = "cinenova-parent-pin";
@@ -457,9 +474,8 @@ async function retryDownload(item){
   if (!canUseOfflineDownloads()) return;
   const resumed = vaultResult(vaultCall("resumeDownload", item.itemId));
   if (resumed.ok){ toast("Descarga reanudada"); refreshDownloads(); return; }
-  vaultCall("deleteDownload", item.itemId);
-  toast("Reintentando descarga");
-  startOfflineDownload(offlineMetaFromItem(item));
+  toast(downloadErrorText(resumed.reason) || "No se pudo reanudar la descarga");
+  refreshDownloads();
 }
 function playOfflineDownload(item){
   if (!canUseOfflineDownloads() || !item) return;
@@ -527,7 +543,7 @@ function renderDownloads(){
   const storage = vaultJson(vaultCall("getStorageInfo"), {});
   const expiredCount = offlineDownloads.filter(item => item.status === "expired").length;
   app.innerHTML = `<div class="page downloads-page">
-    <div class="downloads-head"><div><h1>Descargas</h1><p class="muted">${fmtStorageGb(storage.vaultUsedBytes)} usados · ${fmtStorageGb(storage.freeBytes)} libres</p></div>
+    <div class="downloads-head"><div><h1>Descargas</h1><p class="muted" id="downloadsStorageLine">${fmtStorageGb(storage.vaultUsedBytes)} usados · ${fmtStorageGb(storage.freeBytes)} libres</p></div>
       <div class="downloads-head-actions">
         ${expiredCount ? '<button class="btn ghost" data-vault="delete-expired" type="button">Borrar vencidas</button>' : ""}
         ${offlineDownloads.length ? '<button class="btn ghost download-remove" data-vault="clear-all" type="button">Vaciar todo</button>' : ""}
@@ -537,12 +553,27 @@ function renderDownloads(){
   </div>`;
   downloadTicker = setInterval(() => {
     if ((parseHash().parts[0] || "") !== "descargas") return;
-    $$("[data-dl-time]").forEach(node => {
-      const row = node.closest("[data-download-item]");
-      const item = offlineDownloads.find(x => x.itemId === row?.dataset.downloadItem);
-      if (item) node.textContent = remainingText(item.expiresAt);
+    loadOfflineDownloads();
+    const liveStorage = vaultJson(vaultCall("getStorageInfo"), {});
+    const storageLine = $("#downloadsStorageLine");
+    if (storageLine) storageLine.textContent = `${fmtStorageGb(liveStorage.vaultUsedBytes)} usados · ${fmtStorageGb(liveStorage.freeBytes)} libres`;
+    let needsRender = false;
+    $$("[data-download-item]").forEach(row => {
+      const item = offlineDownloads.find(entry => entry.itemId === row.dataset.downloadItem);
+      if (!item || row.dataset.status !== item.status){ needsRender = true; return; }
+      const progress = Math.max(0, Math.min(100, Number(item.progress) || 0));
+      const bar = $(".download-bar i", row); if (bar) bar.style.width = `${progress}%`;
+      const label = $("[data-dl-progress]", row); if (label) label.textContent = `${progress}%`;
+      const bytes = $("[data-dl-bytes]", row); if (bytes) bytes.textContent = `${fmtDownloadBytes(item.bytesDownloaded)} / ${fmtDownloadBytes(item.totalBytes)}`;
+      const time = $("[data-dl-time]", row); if (time) time.textContent = remainingText(item.expiresAt);
+      const state = $("[data-dl-state]", row);
+      if (state) {
+        const extracting = item.status === "downloading" && !Number(item.bytesDownloaded) && !progress;
+        state.textContent = item.status === "paused" ? "Pausada" : item.status === "downloading" ? (extracting ? "Buscando enlace de video..." : "Descargando") : "";
+      }
     });
-  }, 60000);
+    if (needsRender) renderDownloads();
+  }, 1000);
   cleanup.push(() => clearInterval(downloadTicker));
 }
 function downloadsView(){

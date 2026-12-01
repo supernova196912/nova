@@ -85,8 +85,15 @@ public class MainActivity extends BridgeActivity {
         "doubleclick.net", "googlesyndication.com", "googleadservices.com",
         "imasdk.googleapis.com", "adnxs.com", "popads.net", "popcash.net",
         "exoclick.com", "juicyads.com", "adsterra.com",
-        "highperformanceformat.com", "monetag.com", "onclickalgo.com", "acscdn.com"
+        "highperformanceformat.com", "monetag.com", "onclickalgo.com", "acscdn.com",
+        "tagivi.com", "adplox.com", "2embed.skin", "whos.amung.us",
+        "profitableratecpm.com", "hilltopads.net", "realsrv.com", "clickadu.com",
+        "galaksion.com", "trafficjunky.net"
     ));
+    /** Nunca se bloquean: Turnstile y hosts de reproductores de video. */
+    private static final String[] PROTECTED_HOST_MARKERS = {
+        "challenges.cloudflare.com", "xmovie", "streamwish", "vidhide", "filemoon"
+    };
 
     private View fullscreenView;
     private BridgeWebChromeClient fullscreenChromeClient;
@@ -139,14 +146,15 @@ public class MainActivity extends BridgeActivity {
         webView.setWebViewClient(new BridgeWebViewClient(bridge) {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !isAllowedNavigation(request.getUrl());
+                // true = navegación cancelada, sin abrir Intent externo (popups, intent://, market://).
+                return shouldBlockNavigation(request);
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-                if (!isUnlimPlay(host) && !isMediaResource(uri) && isAdHost(host)) {
+                if (shouldBlockAdRequest(uri, host)) {
                     return new WebResourceResponse(
                         "text/plain", "UTF-8", new ByteArrayInputStream(new byte[0])
                     );
@@ -192,6 +200,11 @@ public class MainActivity extends BridgeActivity {
             @Override
             public void onHideCustomView() {
                 hideFullscreenView();
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                return false; // Nunca se abren ventanas nuevas ni popups desde reproductores o embeds.
             }
         };
         webView.setWebChromeClient(fullscreenChromeClient);
@@ -244,6 +257,32 @@ public class MainActivity extends BridgeActivity {
         String value = path.toLowerCase(Locale.ROOT);
         return value.endsWith(".m3u8") || value.endsWith(".ts")
             || value.endsWith(".mp4") || value.endsWith(".vtt");
+    }
+
+    private boolean shouldBlockNavigation(WebResourceRequest request) {
+        Uri uri = request.getUrl();
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (!request.isForMainFrame()) {
+            // Sub-iframes de reproductores: se permiten http(s) salvo redes publicitarias;
+            // esquemas externos (intent://, market://) se cancelan siempre.
+            boolean web = "http".equals(scheme) || "https".equals(scheme);
+            return !web || shouldBlockAdRequest(uri, host);
+        }
+        return !isAllowedNavigation(uri);
+    }
+
+    private boolean isProtectedHost(String host) {
+        for (String marker : PROTECTED_HOST_MARKERS) {
+            if (host.equals(marker) || host.endsWith("." + marker) || host.contains(marker)) return true;
+        }
+        return false;
+    }
+
+    private boolean shouldBlockAdRequest(Uri uri, String host) {
+        if (host.isEmpty() || isUnlimPlay(host) || isVideoGatewayHost(host)
+            || isProtectedHost(host) || isMediaResource(uri)) return false;
+        return isAdHost(host);
     }
 
     private boolean isAdHost(String host) {
@@ -753,7 +792,7 @@ public class MainActivity extends BridgeActivity {
                     probe.setWebViewClient(new WebViewClient() {
                         @Override
                         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                            return !isAllowedNavigation(request.getUrl());
+                            return shouldBlockNavigation(request);
                         }
 
                         @Override
@@ -775,7 +814,7 @@ public class MainActivity extends BridgeActivity {
                         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                             Uri uri = request.getUrl();
                             String hostName = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-                            if (!isUnlimPlay(hostName) && !isMediaResource(uri) && isAdHost(hostName)) {
+                            if (shouldBlockAdRequest(uri, hostName)) {
                                 return new WebResourceResponse("text/plain", "UTF-8",
                                     new ByteArrayInputStream(new byte[0]));
                             }

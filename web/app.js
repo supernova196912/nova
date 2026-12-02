@@ -1096,7 +1096,7 @@ async function detail(type, id){
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-ver" role="tabpanel">
     <h2 class="player-title">Ver ahora: ${esc(title)}</h2>
     ${type === "tv" ? episodeBrowserHTML : ""}
-    <div class="player-frame" id="player-${d.id}"><iframe src="about:blank" title="Reproductor de video" tabindex="0" width="100%" height="100%" frameBorder="0" allowFullScreen allow="autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback" referrerPolicy="origin"></iframe></div>
+    <div class="player-frame player-poster-frame" id="player-${d.id}" style="--player-poster:url('${img(d.backdrop_path || d.poster_path, "original")}')"><iframe src="about:blank" title="Reproductor de video" tabindex="0" width="100%" height="100%" frameBorder="0" allowFullScreen allow="autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback" referrerPolicy="origin"></iframe><button type="button" class="player-poster-play" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}" aria-label="Reproducir ${esc(title)}">▶</button></div>
   </section>`}
   <section class="detail-panel" id="panel-reparto" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "reparto" ? "" : "hidden"}>${staticRow("Reparto", cast)}${tvApp && crewBits.length ? `<section class="block"><h2>${type === "movie" ? "Dirección y guion" : "Creación"}</h2><div class="crew">${crewBits.join("")}</div></section>` : ""}</section>
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-detalles" role="tabpanel" hidden>
@@ -1276,10 +1276,6 @@ async function startLivePlayback(id, type, season, episode, metadata, title){
   const fallback = () => { skipLivePlaybackOnce = true; startDetailPlayback(id, type, season, episode, metadata); };
   const mediaType = type === "tv" ? "tv" : "movie";
   const extraction = requestLiveStream(mediaType, id, season, episode);
-  const gateItem = { tmdbId: Number(id) || 0, mediaType, season: Number(season) || 1, episode: Number(episode) || 1 };
-  let released = false;
-  const gateOk = await runReleaseGate("play", gateItem, async () => { released = true; return true; }, false);
-  if (!gateOk || !released) return fallback(); // sin compuerta propia: el iframe del Gateway trae la suya
   const player = createLiveOverlay(title);
   const loader = document.createElement("div");
   loader.className = "player-loader"; loader.setAttribute("aria-live", "polite");
@@ -1311,11 +1307,6 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}){
     playerURL.searchParams.set("title", displayTitle);
     playerURL.searchParams.set(isTvMode ? "cn_tv" : "cn_app", "1");
   }
-  const skipLive = skipLivePlaybackOnce; skipLivePlaybackOnce = false;
-  if (overlayPlayback && gatewaySrc && isNativeApp() && !skipLive && liveStreamBridge()){
-    startLivePlayback(id, type, season, episode, metadata, displayTitle);
-    return;
-  }
   document.body.classList.toggle("gateway-player-active", gatewayOverlay);
   const src = playerURL.href;
   if (overlayPlayback){
@@ -1334,6 +1325,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}){
   }
   const player = document.getElementById(`player-${id}`), frame = player?.querySelector("iframe");
   if (!player || !frame) return;
+  player.classList.add("player-started");
   player.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
   frame.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
   if (frame.dataset.loadedSrc !== src){

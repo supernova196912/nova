@@ -192,6 +192,9 @@ body.native-app .download-app-btn { display: none; }
   border-radius: 16px;
   box-shadow: 0 20px 52px rgba(0, 0, 0, .34);
 }
+@media (max-width: 640px) {
+  .player-poster-play { width: 70px; height: 70px; font-size: 28px; }
+}
 .player-frame.player-fullscreen {
   position: fixed;
   z-index: 250;

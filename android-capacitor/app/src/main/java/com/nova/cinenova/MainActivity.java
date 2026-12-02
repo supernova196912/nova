@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.app.UiModeManager;
 import android.content.Context;
+import android.os.Build;
 import android.os.Bundle;
 import android.content.res.Configuration;
 import android.os.Handler;
@@ -128,6 +129,10 @@ public class MainActivity extends BridgeActivity {
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setDatabaseEnabled(true);
+        boolean emulator = Build.FINGERPRINT.contains("generic")
+            || Build.MODEL.contains("Emulator")
+            || Build.MODEL.contains("Android SDK");
+        webView.setLayerType(emulator ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_HARDWARE, null);
         // Evita enviar "X-Requested-With: com.nova.cinenova" a embeds externos
         // (*.workers.dev, unlimplay.com, tukiplay.com): lista vacía = no se envía a ningún origen.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {

@@ -21,6 +21,17 @@ function originAllowed(request, env) {
   return parsed.every((url) => url && (allowed.has(url.origin) || ((url.protocol === "http:" || url.protocol === "https:") && ["localhost", "127.0.0.1"].includes(url.hostname))));
 }
 
+function cacheTtl(path) {
+  const clean = String(path || "").replace(/^\/+/, "");
+  if (/^trending\//.test(clean)) return 1800;
+  if (/^(movie|tv)\/\d+(\/season\/\d+)?$/.test(clean)) return 21600;
+  if (/^(movie|tv)\/\d+\/(credits|videos|recommendations|similar|watch\/providers|external_ids|keywords|release_dates|content_ratings)$/.test(clean)) return 21600;
+  if (/^person\/\d+/.test(clean)) return 21600;
+  if (/^genre\//.test(clean)) return 86400;
+  if (/^search\//.test(clean)) return 600;
+  return 3600;
+}
+
 function addCorsHeaders(headers, request, env) {
   const origin = request.headers.get("Origin");
   if (origin && originAllowed(request, env)) {
@@ -83,7 +94,7 @@ export async function onRequestGet({ request, env, params }) {
     const upstream = await fetch(upstreamUrl, { headers });
     const responseHeaders = new Headers({
       "Content-Type": upstream.headers.get("Content-Type") || "application/json; charset=utf-8",
-      "Cache-Control": upstream.ok ? "public, max-age=300" : "no-store",
+      "Cache-Control": upstream.ok ? `public, max-age=${cacheTtl(path)}, s-maxage=${cacheTtl(path)}` : "no-store",
     });
     addCorsHeaders(responseHeaders, request, env);
     return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });

@@ -300,3 +300,110 @@ footer{margin-top:50px;padding:40px 4% 30px;background:#07071c;color:var(--muted
 .release-info{display:flex;justify-content:space-between;gap:12px;padding:9px 12px;background:rgba(255,255,255,.06);font-size:13px;font-weight:800}
 #gateSkip{margin-top:16px}
 #gateSkip:disabled{opacity:.55;cursor:not-allowed}
+
+/* CABECERA: BUSCADOR Y NOTIFICACIONES */
+.header-search{position:relative;display:flex;align-items:center;gap:0;min-width:0}
+.header-search input{width:210px;max-width:28vw;padding:9px 38px 9px 13px;border:1px solid var(--line);border-radius:999px;background:#151540;color:#fff;font-size:13px;outline:none}
+.header-search input:focus{border-color:#4c82ff;background:#19194a}
+.header-search>button{position:absolute;right:3px;width:31px;height:31px;border-radius:50%;display:grid;place-items:center;color:#cfd7f4;font-size:19px}
+.search-suggest{position:absolute;top:calc(100% + 9px);right:0;width:min(390px,92vw);max-height:min(64vh,470px);overflow:auto;padding:7px;border:1px solid #30376e;border-radius:14px;background:#111133;box-shadow:0 22px 55px rgba(0,0,0,.55);z-index:90}
+.search-suggest[hidden]{display:none}
+.suggest-item{display:flex;align-items:center;gap:11px;padding:8px;border-radius:9px}
+.suggest-item:hover,.suggest-item:focus-visible{background:rgba(116,160,255,.14)}
+.suggest-item img{width:42px;height:60px;border-radius:6px;object-fit:cover;background:#24244f;flex:none}
+.suggest-item span{display:grid;gap:3px;min-width:0}
+.suggest-item strong,.suggest-item small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.suggest-item strong{font-size:13.5px}.suggest-item small{color:var(--muted);font-size:11px}
+.suggest-all,.suggest-empty{display:block;padding:10px 11px;border-top:1px solid #252557;color:#9db5ff;font-size:12.5px;font-weight:700}
+.suggest-empty{border-top:0;color:var(--muted)}
+.icon-btn{position:relative;display:grid;place-items:center;width:37px;height:37px;border-radius:50%;color:#d9deef;background:rgba(255,255,255,.055);font-size:17px;flex:none}
+.icon-btn:hover{background:rgba(255,255,255,.12);color:#fff}
+.notif-dot{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:#ff4b5f;box-shadow:0 0 0 2px #111133}
+.notif-panel{position:fixed;top:66px;right:max(3%,calc((100vw - 1500px)/2));z-index:95;width:min(370px,92vw);max-height:min(72vh,540px);overflow:auto;padding:13px;border:1px solid #30376e;border-radius:16px;background:#111133;box-shadow:0 24px 65px rgba(0,0,0,.58)}
+.notif-panel[hidden]{display:none}
+.notif-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:9px}
+.notif-head h3{font-size:16px}.notif-head button{color:var(--muted);font-size:16px;padding:5px}
+.notif-list{display:grid;gap:5px}
+.notif-item{display:flex;align-items:center;gap:10px;padding:7px;border-radius:9px}
+.notif-item:hover{background:rgba(116,160,255,.13)}
+.notif-item img{width:38px;height:56px;border-radius:5px;object-fit:cover;background:#24244f;flex:none}
+.notif-item span{display:grid;gap:3px;min-width:0}.notif-item strong{font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.notif-item small{color:var(--muted);font-size:11px}
+.notif-refresh{width:100%;justify-content:center;margin-top:9px;font-size:12px;padding:8px}
+.notif-empty{padding:10px 2px}
+.tmdb-credit{max-width:900px;margin-top:10px;font-size:11px;line-height:1.6;color:#696b84}.tmdb-credit a{color:#01b4e4}
+
+/* TARJETAS DE CATÁLOGO */
+.media-card{display:flex;flex-direction:column;min-width:0}
+.media-card .mc-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.media-card .poster .mc-score{position:absolute;right:7px;bottom:7px;padding:3px 7px;border-radius:5px;background:rgba(4,8,18,.84);color:var(--gold);font-size:11px;font-weight:800;backdrop-filter:blur(5px)}
+.media-card .mc-rank{position:absolute;left:6px;bottom:4px;z-index:2;font-size:54px;line-height:.8;font-weight:950;color:rgba(7,13,24,.76);-webkit-text-stroke:1.5px rgba(190,210,245,.9);text-shadow:0 3px 14px rgba(0,0,0,.85)}
+.media-card.ranking{flex-basis:172px;width:172px}
+.media-card .mc-badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.mc-badge{padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.1);color:#cfd7ef;font-size:9.5px;font-weight:800;line-height:1.4;text-transform:uppercase;letter-spacing:.2px}
+.mc-badge.mc-new{background:rgba(45,170,90,.24);color:#8ee6a8}
+.mc-badge.mc-episode{background:rgba(76,130,255,.25);color:#a9c1ff;text-transform:none;letter-spacing:0}
+.mc-overview{display:-webkit-box;margin-top:4px;overflow:hidden;color:var(--muted);font-size:11.5px;line-height:1.4;-webkit-box-orient:vertical;-webkit-line-clamp:3}
+.mc-extra{color:var(--muted);font-size:11px}
+.ranking-grid .media-card .poster{box-shadow:12px -2px 0 -6px rgba(11,11,41,.9),16px -2px 0 -7px rgba(120,140,190,.3)}
+
+/* CATÁLOGO / FILTROS */
+.catalog-page .breadcrumbs{margin-bottom:16px}
+.breadcrumbs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--muted);font-size:12.5px}
+.breadcrumbs a:hover{color:#fff}.breadcrumbs [aria-current]{color:#dfe5f6}
+.crumb-sep{color:#535783}
+.catalog-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:15px}
+.catalog-head h1{font-size:clamp(26px,3vw,36px);font-weight:950;line-height:1.1}
+.catalog-count{margin-top:7px;font-size:13px}
+.catalog-type-tabs{margin:0}
+.catalog-filters{align-items:flex-end;padding:11px;border:1px solid #252557;border-radius:13px;background:rgba(18,18,58,.72)}
+.catalog-filters label{display:grid;gap:5px;color:var(--muted);font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.8px}
+.catalog-filters select{min-height:36px;padding:7px 10px;font-size:12.5px}
+.genre-chips{flex-wrap:nowrap;overflow-x:auto;padding:2px 0 7px;scrollbar-width:none}
+.genre-chips::-webkit-scrollbar{display:none}
+.genre-chips .chip{white-space:nowrap}
+.active-chips{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin:3px 0 14px;color:var(--muted);font-size:11.5px}
+.active-chips .chip{font-size:11.5px;padding:5px 10px}
+.clear-filters{margin-left:4px;color:#9db5ff;font-size:12px;font-weight:750}.clear-filters:hover{color:#fff}
+.grid-more{min-width:180px;justify-content:center}
+.media-card-extended .mc-overview{display:block}
+
+/* EPISODIOS Y VISTA DE EPISODIO */
+.episode-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.episode-link{display:flex;flex-direction:column;gap:6px;min-width:0}
+.episode-card .episode-number{position:absolute;top:7px;left:7px;z-index:2;padding:3px 6px;border-radius:5px;background:rgba(0,0,0,.78);color:#fff;font-size:10.5px;font-weight:800}
+.episode-card .episode-watched{position:absolute;top:7px;right:7px;z-index:2;display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#2e7d32;color:#fff;font-size:12px;font-weight:900}
+.episode-card.watched .episode-thumb{outline:1px solid rgba(80,190,95,.55);outline-offset:-1px}
+.episode-card.current{border-color:#4c82ff;background:#152340}
+.episode-card.future{opacity:.62}
+.episode-card .episode-sub{margin-top:2px;overflow:hidden;color:var(--muted);font-size:10.5px;white-space:nowrap;text-overflow:ellipsis}
+.episode-card .episode-link[aria-disabled="true"]{pointer-events:none}
+.episode-view{padding-top:24px}
+.episode-view-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(300px,.85fr);gap:32px;align-items:start;margin-top:16px}
+.episode-view-media{position:relative;overflow:hidden;border-radius:15px;background:#111d2e;aspect-ratio:16/9}
+.episode-view-media img{width:100%;height:100%;object-fit:cover}
+.episode-view-info h1{font-size:clamp(23px,3vw,34px);margin:10px 0 3px;line-height:1.12}
+.episode-view-info h2{font-size:clamp(19px,2.2vw,25px);color:#dfe5f6;margin-bottom:4px}
+.episode-view-info .overview{margin:13px 0 18px}
+.episode-view-info .actions{display:flex;flex-wrap:wrap;gap:9px;margin-bottom:18px}
+.episode-nav-row{display:flex;gap:9px;flex-wrap:wrap;margin:14px 0}
+.episode-nav{font-size:12.5px;padding:9px 14px}
+.episode-seen{padding:2px 8px;border-radius:999px;background:rgba(46,125,50,.3);color:#9ee6a6;font-size:11px;font-weight:800}
+.season-back{display:inline-block;color:#9db5ff;font-size:12.5px;font-weight:700;margin-top:4px}.season-back:hover{color:#fff}
+.episode-other{margin-top:34px}
+
+@media(max-width:900px){
+  .header-search input{width:150px;max-width:24vw}
+  .episode-view-grid{grid-template-columns:1fr;gap:20px}
+  .episode-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:767px){
+  .header-search{order:4;width:100%}
+  .header-search input{width:100%;max-width:none}
+  .search-suggest{left:0;right:auto;width:100%}
+  .notif-panel{top:108px;right:4%;width:92vw}
+  .icon-btn{width:34px;height:34px}
+  .catalog-filters{gap:8px}.catalog-filters label{flex:1 1 130px}
+  .episode-view-grid{gap:15px}
+  .episode-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .notif-panel{max-height:70vh}
+}

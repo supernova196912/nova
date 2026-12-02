@@ -3,6 +3,10 @@ const CONFIG = { LANG: "es-MX", REGION: "AR" };
 
 const IMG = "https://image.tmdb.org/t/p/";
 const REGIONS = {AR:"Argentina",MX:"México",ES:"España",CL:"Chile",CO:"Colombia",PE:"Perú",UY:"Uruguay",PY:"Paraguay",VE:"Venezuela",EC:"Ecuador",US:"Estados Unidos"};
+const CINE = window.CineNovaData || {};
+const CATALOG_GENRES = window.CINENOVA_GENRES || { movie:{}, tv:{} };
+const CATALOG_NETWORKS = window.CINENOVA_NETWORKS || { networks:{}, nameFor:() => "" };
+const UI = window.CineNovaComponents || {};
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -91,9 +95,11 @@ function updateDeviceMode(){
   document.body.classList.toggle("tv-mode", isTvMode);
   document.body.classList.toggle("kids-mode", kidsModeEnabled);
   const badge = $("#kidsBadge"); if (badge) badge.hidden = !kidsModeEnabled;
-  const downloadsTab = $('[data-r="descargas"]');
   const offlineReady = canUseOfflineDownloads();
-  if (downloadsTab){ downloadsTab.hidden = !offlineReady; downloadsTab.style.display = offlineReady ? "" : "none"; }
+  $$('[data-r="descargas"]').forEach(downloadsTab => {
+    downloadsTab.hidden = !offlineReady;
+    downloadsTab.style.display = offlineReady ? "" : "none";
+  });
   updateDownloadBadge();
 }
 function activateNativeTvMode(){
@@ -131,6 +137,7 @@ function api(path, params = {}){
   u.searchParams.set("language", CONFIG.LANG);
   for (const [k, v] of Object.entries(kidsApiParams(path, params))) if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, v);
   const ck = u.toString();
+  if (CINE.fetchJSON) return CINE.fetchJSON(ck, CINE.ttlForPath ? CINE.ttlForPath(path) : 3600000);
   if (cache.has(ck)) return cache.get(ck);
   const p = fetch(u, { headers: { accept: "application/json" } })
     .then(async r => {
@@ -632,9 +639,11 @@ window.addEventListener("cinenova-download-deleted", event => {
   updateDownloadBadge(); updateDownloadButtons(); refreshDownloads();
 });
 async function loadGenres(){
-  const [m, t] = await Promise.all([api("/genre/movie/list"), api("/genre/tv/list")]);
-  m.genres.forEach(g => GENRES.movie[g.id] = g.name);
-  t.genres.forEach(g => GENRES.tv[g.id] = g.name);
+  try{
+    const [m, t] = await Promise.all([api("/genre/movie/list"), api("/genre/tv/list")]);
+    (m.genres || []).forEach(g => GENRES.movie[g.id] = g.name);
+    (t.genres || []).forEach(g => GENRES.tv[g.id] = g.name);
+  }catch(e){}
 }
 
 /* ===== HELPERS ===== */
@@ -644,25 +653,33 @@ const typeOf = (it, t) => it.media_type || t;
 const score = v => v ? Number(v).toFixed(1) : "N/A";
 const img = (p, s) => p ? IMG + s + p : "";
 const typeName = t => t === "tv" ? "Serie" : "Película";
+const publicType = t => t === "tv" ? "serie" : "pelicula";
 function fmtDate(s){ if (!s) return "—"; try{ return new Date(s + "T00:00:00").toLocaleDateString("es-AR", {day:"numeric", month:"long", year:"numeric"}); }catch(e){ return s; } }
 function fmtRuntime(m){ if (!m) return ""; const h = Math.floor(m / 60), r = m % 60; return h ? `${h} h ${r} min` : `${r} min`; }
 const money = n => n ? new Intl.NumberFormat("es-AR", {style:"currency", currency:"USD", maximumFractionDigits:0}).format(n) : "—";
 function remember(it, t){ const type = typeOf(it, t); ITEMS.set(type + ":" + it.id, {id:it.id, type, title:titleOf(it), poster_path:it.poster_path, vote_average:it.vote_average, release_date:it.release_date, first_air_date:it.first_air_date, genre_ids:it.genre_ids || (it.genres || []).map(g => g.id)}); }
-function genreNames(it, t){ const map = GENRES[typeOf(it, t)] || {}; return (it.genre_ids || []).map(id => map[id]).filter(Boolean).slice(0, 3).join(" · "); }
+function genreNames(it, t){ const type = typeOf(it, t); const map = GENRES[type] || {}; return (it.genre_ids || []).map(id => map[id] || CATALOG_GENRES.nameFor?.(type, id)).filter(Boolean).slice(0, 3).join(" · "); }
+function genreHref(type, genre){ return `#/explorar?tipo=${type === "tv" ? "serie" : "pelicula"}&genre=${encodeURIComponent(genre)}`; }
+function networkHref(network){ return `#/explorar?tipo=serie&network=${encodeURIComponent(network)}`; }
 
 function posterImg(it){ const src = img(it.poster_path, "w342"); return src ? `<img loading="lazy" src="${src}" alt="${esc(titleOf(it))}">` : `<div class="noimg">${esc(titleOf(it))}</div>`; }
-function card(it, t){
+function card(it, t, opts = {}){
   const type = typeOf(it, t);
   if (type === "person") return personCard(it);
-  return `<a class="card" href="${detailHref(type,it)}"><div class="poster">${posterImg(it)}<span class="badge">★ ${score(it.vote_average)}</span><span class="tbadge">${typeName(type)}</span></div><div class="ctitle">${esc(titleOf(it))}</div><div class="cmeta">${year(it) || "—"}</div></a>`;
+  return UI.mediaCard ? UI.mediaCard(it, type, opts) : `<a class="card" href="${detailHref(type,it)}"><div class="poster">${posterImg(it)}</div><div class="ctitle">${esc(titleOf(it))}</div></a>`;
 }
-function slugifyTitle(text){ return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"") || "titulo"; }
-function detailHref(type,it){ return `#/${type}/${it.id}-${encodeURIComponent(slugifyTitle(titleOf(it)))}`; }
+function slugifyTitle(text){ return CINE.slugify ? CINE.slugify(text) : String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"") || "titulo"; }
+function detailHref(type,it){ return `#/${publicType(type)}/${it.id}-${encodeURIComponent(slugifyTitle(titleOf(it)))}`; }
+function episodeHref(id, slug, season, episode){
+  const numeric = String(id).match(/^\d+/)?.[0] || id;
+  const cleanSlug = String(slug || "").replace(new RegExp(`^${numeric}-`), "");
+  return `#/serie/${numeric}-${encodeURIComponent(slugifyTitle(cleanSlug))}/temporada-${Number(season)||1}/episodio-${Number(episode)||1}`;
+}
 function personCard(p, sub){
   return `<a class="card person" href="#/person/${p.id}"><div class="poster round">${p.profile_path ? `<img loading="lazy" src="${img(p.profile_path, "w185")}" alt="">` : `<div class="noimg">👤</div>`}</div><div class="ctitle">${esc(p.name)}</div><div class="cmeta">${esc(sub ?? p.character ?? p.known_for_department ?? "")}</div></a>`;
 }
-function topCard(it, i, t){ return `<a class="card" href="${detailHref(typeOf(it,t),it)}"><span class="num">${i + 1}</span><div class="poster">${posterImg(it)}<span class="badge">★ ${score(it.vote_average)}</span></div></a>`; }
-const skel = n => Array.from({length:n}, () => `<div class="card sk"><div class="poster"></div></div>`).join("");
+function topCard(it, i, t){ return card(it, t, { rank: i + 1 }); }
+const skel = n => UI.skeletons ? UI.skeletons(n) : Array.from({length:n}, () => `<div class="card sk"><div class="poster"></div></div>`).join("");
 function staticRow(title, inner, extra = ""){ return inner ? `<section class="block"><div class="rhead"><h2>${esc(title)}</h2>${extra}</div><div class="rwrap"><button class="arr l" tabindex="-1" aria-hidden="true" hidden>‹</button><div class="scroller">${inner}</div><button class="arr r" tabindex="-1" aria-hidden="true" hidden>›</button></div></section>` : ""; }
 
 /* ===== LISTAS ===== */
@@ -700,10 +717,39 @@ const LISTS = {
 const GENRE_ROWS = [[28,"Acción"],[35,"Comedia"],[27,"Terror"],[10749,"Romance"],[12,"Aventura"],[878,"Ciencia ficción"],[14,"Fantasía"],[53,"Suspenso"],[9648,"Misterio"],[80,"Crimen"],[18,"Drama"],[10751,"Familia"],[16,"Animación"],[99,"Documental"],[36,"Historia"],[10402,"Música"],[10752,"Bélicas"],[37,"Western"]];
 GENRE_ROWS.forEach(([g, n]) => LISTS["genero-" + g] = {t:n, type:"movie", path:"/discover/movie", p:() => ({with_genres:g, sort_by:"popularity.desc", "vote_count.gte":50})});
 
-function rowsHTML(keys){
-  return keys.map(k => { const L = LISTS[k];
-    return `<section class="row ${L.top ? "top" : ""}" data-list="${k}"><div class="rhead"><h2>${esc(L.t)}</h2><a href="#/lista/${k}">Ver todo ›</a></div><div class="rwrap"><button class="arr l" tabindex="-1" aria-hidden="true" hidden>‹</button><div class="scroller">${skel(L.top ? 6 : 8)}</div><button class="arr r" tabindex="-1" aria-hidden="true" hidden>›</button></div></section>`;
-  }).join("");
+const HOME_ROWS = [
+  {id:"upcoming", title:"Próximos estrenos", type:"movie", path:"/movie/upcoming", p:() => ({region:REGION}), href:"#/explorar?tipo=pelicula&sort=upcoming"},
+  {id:"popular-movies", title:"Películas más vistas", type:"movie", path:"/movie/popular", href:"#/explorar?tipo=pelicula&sort=popular"},
+  {id:"now-playing", title:"Estrenos ya disponibles", type:"movie", path:"/movie/now_playing", p:() => ({region:REGION}), href:"#/explorar?tipo=pelicula&sort=newest"},
+  {id:"on-the-air", title:"Nuevos capítulos disponibles", type:"tv", path:"/tv/on_the_air", href:"#/explorar?tipo=serie&sort=on-the-air", episodeFromItem:true},
+  {id:"top-movies-day", title:"TOP películas hoy", type:"movie", path:"/trending/movie/day", ranking:true, href:"#/tendencias?tipo=pelicula&time=day"},
+  {id:"top-series-day", title:"TOP series hoy", type:"tv", path:"/trending/tv/day", ranking:true, href:"#/tendencias?tipo=serie&time=day"},
+  {id:"netflix", title:"Series de Netflix", type:"tv", path:"/discover/tv", p:() => ({with_networks:213, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&network=netflix"},
+  {id:"top-series", title:"Series mejor valoradas", type:"tv", path:"/tv/top_rated", href:"#/explorar?tipo=serie&sort=top-rated"},
+  {id:"korean-movies", title:"Películas coreanas", type:"movie", path:"/discover/movie", p:() => ({with_original_language:"ko", sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&original_language=ko&sort=popular"},
+  {id:"movie-comedy", title:"Películas de comedia", type:"movie", path:"/discover/movie", p:() => ({with_genres:35, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=comedy"},
+  {id:"movie-action", title:"Películas de acción", type:"movie", path:"/discover/movie", p:() => ({with_genres:28, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=action"},
+  {id:"movie-romance", title:"Películas románticas", type:"movie", path:"/discover/movie", p:() => ({with_genres:10749, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=romance"},
+  {id:"movie-horror", title:"Películas de terror", type:"movie", path:"/discover/movie", p:() => ({with_genres:27, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=horror"},
+  {id:"movie-adventure", title:"Películas de aventuras", type:"movie", path:"/discover/movie", p:() => ({with_genres:12, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=adventure"},
+  {id:"movie-fantasy", title:"Películas de fantasía", type:"movie", path:"/discover/movie", p:() => ({with_genres:14, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=fantasy"},
+  {id:"movie-history", title:"Películas de historia", type:"movie", path:"/discover/movie", p:() => ({with_genres:36, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=history"},
+  {id:"movie-music", title:"Películas de música", type:"movie", path:"/discover/movie", p:() => ({with_genres:10402, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=music"},
+  {id:"movie-mystery", title:"Películas de misterio", type:"movie", path:"/discover/movie", p:() => ({with_genres:9648, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=mystery"},
+  {id:"movie-war", title:"Películas de guerra", type:"movie", path:"/discover/movie", p:() => ({with_genres:10752, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=war"},
+  {id:"movie-western", title:"Películas del oeste", type:"movie", path:"/discover/movie", p:() => ({with_genres:37, sort_by:"popularity.desc"}), href:"#/explorar?tipo=pelicula&genre=western"},
+  {id:"tv-action", title:"Series de acción y aventuras", type:"tv", path:"/discover/tv", p:() => ({with_genres:10759, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&genre=action-adventure"},
+  {id:"tv-kids", title:"Series para niños y niñas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10762, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&genre=kids"},
+  {id:"tv-scifi", title:"Series de ciencia ficción y fantasía", type:"tv", path:"/discover/tv", p:() => ({with_genres:10765, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&genre=sci-fi-fantasy"},
+  {id:"tv-soap", title:"Series de telenovelas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10766, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&genre=soap"},
+  {id:"tv-war-politics", title:"Series de guerra y política", type:"tv", path:"/discover/tv", p:() => ({with_genres:10768, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&genre=war-politics"}
+];
+const HOME_ROW_BY_ID = new Map(HOME_ROWS.map(row => [row.id, row]));
+
+function rowsHTML(rows){
+  return rows.map(row => UI.rowHTML ? UI.rowHTML({
+    id:row.id, title:row.title, href:row.href, ranking:Boolean(row.ranking), extended:Boolean(row.extended), count:row.ranking ? 6 : 8
+  }) : `<section class="row" data-row="${row.id}"><div class="rhead"><h2>${esc(row.title)}</h2><a href="${row.href}">Ver todo ›</a></div><div class="rwrap"><div class="scroller">${skel(8)}</div></div></section>`).join("");
 }
 function isChildCatalogItem(item, type = item.media_type){
   if (!item || type === "person" || item.adult) return false;
@@ -713,63 +759,95 @@ function isChildCatalogItem(item, type = item.media_type){
   const allowed = media === "tv" ? [16, 10762] : [16, 10751];
   return genres.some(id => allowed.includes(id)) && !genres.some(id => [27, 80, 53, 10752].includes(id));
 }
+function rowEpisode(item){
+  const episode = item?.last_episode_to_air;
+  if (!episode || !Number(episode.episode_number)) return null;
+  return { season:Number(episode.season_number) || 1, episode:Number(episode.episode_number) || 1 };
+}
+function personalRows(){
+  const out = [];
+  if (favs().length) out.push({ id:"mi-lista", title:"Mi lista", href:"#/mi-lista" });
+  if (continueItems().length) out.push({ id:"seguir-viendo", title:"Seguir viendo", href:"#/mi-lista" });
+  return out;
+}
 async function fillRow(sec){
-  const L = LISTS[sec.dataset.list], sc = $(".scroller", sec);
+  const rowId = sec.dataset.row, sc = $(".scroller", sec);
+  if (!sc) return;
+  if (rowId === "mi-lista" || rowId === "seguir-viendo"){
+    let items = rowId === "mi-lista" ? favs() : continueItems();
+    if (kidsModeEnabled) items = items.filter(x => isChildCatalogItem(x, x.type));
+    items = items.slice(0, 20);
+    if (!items.length){ sc.innerHTML = '<div class="empty">Todavía no hay títulos acá.</div>'; return; }
+    sc.innerHTML = items.map(it => card(it, it.type, {
+      episode: rowId === "seguir-viendo" && it.type === "tv" && it.season ? {season:it.season, episode:it.episode || 1} : null
+    })).join("");
+    return;
+  }
+  const L = HOME_ROW_BY_ID.get(rowId);
+  if (!L) return;
   try{
     const d = await api(L.path, L.p ? L.p() : {});
-    const items = (d.results || []).filter(x => x.poster_path && (!kidsModeEnabled || isChildCatalogItem(x, L.type)));
-    if (!items.length){ sec.remove(); return; }
-    sc.innerHTML = L.top ? items.slice(0, 10).map((it, i) => topCard(it, i, L.type)).join("") : items.map(it => card(it, L.type)).join("");
-    updateRowArrows(sec);
-  }catch(e){ sc.innerHTML = `<div class="err">No se pudo cargar esta sección.</div>`; updateRowArrows(sec); }
-}
-function updateRowArrows(sec){
-  const sc = $(".scroller", sec); if (!sc) return;
-  const max = Math.max(0, sc.scrollWidth - sc.clientWidth);
-  const left = $(".arr.l", sec), right = $(".arr.r", sec);
-  if (left) left.hidden = max <= 4 || sc.scrollLeft <= 4;
-  if (right) right.hidden = max <= 4 || sc.scrollLeft >= max - 4;
+    const items = (d.results || []).filter(x => x.poster_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, L.type))).slice(0, 20);
+    if (!items.length){ sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>'; return; }
+    sc.innerHTML = items.map((it, i) => {
+      const episode = L.episodeFromItem ? rowEpisode(it) : null;
+      return card(it, L.type, { rank:L.ranking ? i + 1 : 0, episode });
+    }).join("");
+  }catch(e){ sc.innerHTML = `<div class="err">No se pudo cargar esta sección.</div>`; }
 }
 function observeRows(root){
+  if (UI.observeRows) return UI.observeRows(root, fillRow, cleanup);
   const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting){ io.unobserve(e.target); fillRow(e.target); } }), {rootMargin:"700px"});
-  $$("section.row[data-list]", root).forEach(s => io.observe(s));
-  $$("section.row[data-list] .scroller", root).forEach(sc => sc.addEventListener("scroll", () => updateRowArrows(sc.closest(".row")), {passive:true}));
-  const onResize = () => $$("section.row[data-list]", root).forEach(updateRowArrows);
-  window.addEventListener("resize", onResize, {passive:true});
-  cleanup.push(() => { io.disconnect(); window.removeEventListener("resize", onResize); });
+  $$("section.row[data-row]", root).forEach(s => io.observe(s));
+  cleanup.push(() => io.disconnect());
 }
 
 /* ===== GRILLA CON SCROLL INFINITO ===== */
-function infiniteGrid(grid, path, params, type, filter, onFirstPage){
-  let page = 1, total = 1, loading = false;
+function syncCatalogPage(page){
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  if (page > 1) params.set("page", String(page)); else params.delete("page");
+  const query = params.toString();
+  const base = location.hash.split("?")[0] || "#/";
+  history.replaceState(null, "", `#${base.slice(1)}${query ? "?" + query : ""}`);
+}
+function infiniteGrid(grid, path, params, type, filter, onFirstPage, options = {}){
+  let page = Math.max(1, Number(options.page) || 1), total = 500, loading = false, loaded = 0;
   const t = routeToken;
   const sentinel = document.createElement("div");
   sentinel.className = "sentinel";
   grid.after(sentinel);
+  const renderer = options.render || (x => card(x, type));
+  const countEl = options.countSelector ? $(options.countSelector) : null;
+  const sync = options.syncPage !== false;
   async function load(){
     if (loading || page > total || page > 500 || t !== routeToken) return;
     loading = true;
-    sentinel.innerHTML = '<div class="spinner"></div>';
+    sentinel.innerHTML = '<div class="spinner" aria-label="Cargando"></div>';
     try{
       const d = await api(path, {...params, page});
       if (t !== routeToken) return;
-      total = d.total_pages || 1;
+      total = Math.min(Number(d.total_pages) || 1, 500);
       let items = d.results || [];
       if (filter) items = items.filter(filter);
       if (kidsModeEnabled) items = items.filter(x => isChildCatalogItem(x, type || x.media_type));
       if (page === 1 && !items.length) grid.innerHTML = '<div class="empty">No se encontraron resultados.</div>';
-      grid.insertAdjacentHTML("beforeend", items.map(x => card(x, type)).join(""));
-      if (page === 1) onFirstPage?.(grid, items);
+      grid.insertAdjacentHTML("beforeend", items.map((x, index) => renderer(x, (page - 1) * 20 + index)).join(""));
+      loaded += items.length;
+      if (page === 1) onFirstPage?.(grid, items, d);
+      if (countEl) countEl.textContent = d.total_results ? `${Number(d.total_results).toLocaleString("es-AR")} títulos` : `${loaded} títulos`;
       page++;
-      sentinel.innerHTML = "";
+      sentinel.innerHTML = page <= total ? '<button class="btn ghost grid-more" type="button" data-grid-more>Cargar más</button>' : "";
+      if (sync) syncCatalogPage(page - 1);
     }catch(e){
-      sentinel.innerHTML = '<button class="btn ghost" data-retry>Reintentar</button>';
+      sentinel.innerHTML = '<button class="btn ghost" type="button" data-retry>Reintentar</button>';
       loading = false; return;
     }
     loading = false;
     if (page <= total && sentinel.getBoundingClientRect().top < innerHeight + 800) load();
   }
-  sentinel.addEventListener("click", e => { if (e.target.closest("[data-retry]")) load(); });
+  sentinel.addEventListener("click", e => {
+    if (e.target.closest("[data-retry],[data-grid-more]")) load();
+  });
   const io = new IntersectionObserver(es => { if (es[0].isIntersecting) load(); }, {rootMargin:"800px"});
   io.observe(sentinel);
   cleanup.push(() => io.disconnect());
@@ -780,16 +858,13 @@ async function home(){
   const t = routeToken;
   document.title = "CINENOVA — Películas y series";
   setSeo("CINENOVA — Películas y series", "Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.", "/");
-  app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(kidsModeEnabled ? ["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"] : [
-    "top-peliculas","top-series","estrenos","netflix","mejor-series","populares-peliculas","anime","doramas",
-    "disney","hbo","prime","peliculas-coreanas","argentinas","latinas","proximamente",
-    ...GENRE_ROWS.map(g => "genero-" + g[0]),
-    "infantiles","infantiles-series","telenovelas","guerra-politica","documentales-series","mejor-peliculas","en-emision"]);
+  const rows = kidsModeEnabled ? HOME_ROWS.slice(0, 2) : [...personalRows(), ...HOME_ROWS];
+  app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(rows);
   observeRows(app);
   try{
     const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {with_genres:10751,certification_country:"AR","certification.lte":"ATP",include_adult:false,sort_by:"popularity.desc"} : {});
     if (t !== routeToken) return;
-    renderHero(d.results.filter(x => x.backdrop_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, x.media_type || "movie"))).slice(0, 7));
+    renderHero(d.results.filter(x => x.backdrop_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, x.media_type || "movie"))).slice(0, 5));
   }catch(e){
     $("#hero").remove();
     if (isTvMode) requestAnimationFrame(() => $("#tvSidebar [data-r='']")?.focus());
@@ -802,13 +877,13 @@ function renderHero(items){
   hero.setAttribute("role", "region");
   hero.setAttribute("aria-roledescription", "carrusel");
   hero.setAttribute("aria-label", "Películas y series destacadas");
-  hero.innerHTML = items.map((it, i) => `<div class="slide ${i ? "" : "on"}" role="img" aria-label="${esc(titleOf(it))}" style="background-image:url('${img(it.backdrop_path, "original")}')"></div>`).join("") + `<div id="hc"></div>`;
+  hero.innerHTML = items.map((it, i) => `<div class="slide ${i ? "" : "on"}" role="img" aria-label="${esc(titleOf(it))}" style="background-image:url('${img(it.backdrop_path, "w1280")}')"></div>`).join("") + `<div id="hc"></div>`;
   let cur = 0;
   let timer;
   const stopTimer = () => clearInterval(timer);
   const startTimer = () => {
     stopTimer();
-    if (items.length > 1) timer = setInterval(() => show((cur + 1) % items.length), 8000);
+    if (items.length > 1) timer = setInterval(() => show((cur + 1) % items.length), 7000);
   };
   const show = i => {
     const oldFocus = document.activeElement?.closest("#hc [data-hero-action], #hc [data-slide]");
@@ -833,7 +908,7 @@ function renderHero(items){
     <div class="hero-carousel-controls" aria-label="Destacados">
         <button class="hero-arrow" type="button" data-hero-step="-1" aria-label="Destacado anterior">‹</button>
         <div class="hero-indicators hero-thumbnails" role="group" aria-label="Elegir destacado">
-          ${items.map((x, k) => `<button class="hero-thumb ${k === cur ? "active" : ""}" type="button" data-slide="${k}" aria-label="Mostrar ${esc(titleOf(x))}" aria-pressed="${k === cur}"><img loading="lazy" src="${img(x.poster_path, "w185")}" alt=""><span>${esc(titleOf(x))}</span></button>`).join("")}
+          ${items.map((x, k) => `<button class="hero-thumb ${k === cur ? "active" : ""}" type="button" data-slide="${k}" aria-label="Mostrar ${esc(titleOf(x))}" aria-pressed="${k === cur}"><img loading="lazy" src="${img(x.poster_path, "w342")}" alt=""><span>${esc(titleOf(x))}</span></button>`).join("")}
         </div>
         <button class="hero-arrow" type="button" data-hero-step="1" aria-label="Siguiente destacado">›</button>
     </div>`;
@@ -867,48 +942,94 @@ function renderHero(items){
   cleanup.push(stopTimer);
 }
 
-function explore(type, q){
-  const label = type === "movie" ? "Películas" : "Series";
-  document.title = label + " — CINENOVA";
-  setSeo(label + " — CINENOVA", `Explora películas y series, filtra por género, idioma y año.`, type === "movie" ? "/peliculas" : "/series");
-  const genre = q.get("genero") || "", yr = q.get("anio") || "", sort = q.get("orden") || "popularity.desc", lang = q.get("idioma") || "";
-  const dateKey = type === "movie" ? "primary_release_date" : "first_air_date";
-  const sorts = [["popularity.desc","Más populares"],["vote_average.desc","Mejor valoradas"],[dateKey + ".desc","Más recientes"],["vote_count.desc","Más votadas"]];
-  if (type === "movie") sorts.push(["revenue.desc","Más taquilleras"]);
-  const langs = [["","Todos los idiomas"],["es","Español"],["en","Inglés"],["ja","Japonés"],["ko","Coreano"],["zh","Chino"],["fr","Francés"],["it","Italiano"],["de","Alemán"],["pt","Portugués"],["hi","Hindi"],["tr","Turco"]];
+const SORT_OPTIONS = {
+  movie: [["popular","Más populares"],["top-rated","Mejor valoradas"],["newest","Más recientes"],["revenue","Más taquilleras"],["upcoming","Próximos estrenos"]],
+  tv: [["popular","Más populares"],["top-rated","Mejor valoradas"],["newest","Más recientes"],["on-the-air","En emisión"]]
+};
+const SORT_BY = {
+  movie: {popular:"popularity.desc","top-rated":"vote_average.desc",newest:"primary_release_date.desc",revenue:"revenue.desc",upcoming:"primary_release_date.asc"},
+  tv: {popular:"popularity.desc","top-rated":"vote_average.desc",newest:"first_air_date.desc","on-the-air":"first_air_date.desc"}
+};
+const LANGUAGES = [["","Todos los idiomas"],["es","Español"],["en","Inglés"],["ja","Japonés"],["ko","Coreano"],["zh","Chino"],["fr","Francés"],["it","Italiano"],["de","Alemán"],["pt","Portugués"],["hi","Hindi"],["tr","Turco"]];
+function catalogHref(type, values){
+  const params = new URLSearchParams({tipo:type === "tv" ? "serie" : "pelicula", ...values});
+  [...params.keys()].forEach(key => { if (!params.get(key)) params.delete(key); });
+  const query = params.toString();
+  return `#/explorar${query ? "?" + query : ""}`;
+}
+function catalogPage(forcedType, q){
+  const type = forcedType || (["tv","serie"].includes(q.get("tipo")) ? "tv" : "movie");
+  const genreSlug = q.get("genre") || "", networkSlug = q.get("network") || "", lang = q.get("original_language") || "", yr = q.get("year") || "";
+  const sortKey = SORT_BY[type][q.get("sort")] ? q.get("sort") : "popular";
+  const sort = SORT_BY[type][sortKey];
+  const genreId = CATALOG_GENRES.idFor(type, genreSlug) || 0;
+  const networkId = CATALOG_NETWORKS.idFor(networkSlug) || 0;
+  const genreName = CATALOG_GENRES.nameFor(type, genreId) || "";
+  const networkName = CATALOG_NETWORKS.nameFor(networkId) || "";
+  const label = type === "tv" ? "Series" : "Películas";
+  const title = genreName ? `${label} de ${genreName}` : networkName ? `Series de ${networkName}` : sortKey === "upcoming" ? "Próximos estrenos" : sortKey === "top-rated" ? `${label} mejor valoradas` : label;
+  document.title = `${title} — CINENOVA`;
+  setSeo(`${title} — CINENOVA`, `Explora ${title.toLowerCase()} con filtros por género, plataforma, idioma y año.`, type === "tv" ? "/series" : "/peliculas");
+  const link = values => catalogHref(type, {genre:genreSlug, sort:sortKey, network:networkSlug, original_language:lang, year:yr, ...values});
   const years = [""]; for (let y = new Date().getFullYear() + 1; y >= 1940; y--) years.push(String(y));
-  const base = type === "movie" ? "peliculas" : "series";
-  const link = ch => { const p = new URLSearchParams({genero:genre, anio:yr, orden:sort, idioma:lang, ...ch}); [...p.keys()].forEach(k => { if (!p.get(k)) p.delete(k); }); const s = p.toString(); return `#/${base}${s ? "?" + s : ""}`; };
-  app.innerHTML = `<div class="page"><h1>${label}</h1>
-    <div class="filters">
-      <select id="fSort">${sorts.map(([v, n]) => `<option value="${v}" ${v === sort ? "selected" : ""}>${n}</option>`).join("")}</select>
-      <select id="fYear">${years.map(y => `<option value="${y}" ${y === yr ? "selected" : ""}>${y || "Todos los años"}</option>`).join("")}</select>
-      <select id="fLang">${langs.map(([v, n]) => `<option value="${v}" ${v === lang ? "selected" : ""}>${n}</option>`).join("")}</select>
+  const genreOptions = CATALOG_GENRES.options(type);
+  const active = [];
+  if (genreName) active.push([genreName, link({genre:""})]);
+  if (networkName) active.push([networkName, link({network:""})]);
+  if (lang) active.push([LANGUAGES.find(x => x[0] === lang)?.[1] || lang.toUpperCase(), link({original_language:""})]);
+  if (yr) active.push([yr, link({year:""})]);
+  if (sortKey !== "popular") active.push([SORT_OPTIONS[type].find(x => x[0] === sortKey)?.[1] || sortKey, link({sort:""})]);
+  app.innerHTML = `<div class="page catalog-page">
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"}, {label}]) : ""}
+    <div class="catalog-head"><div><h1>${esc(title)}</h1><p class="catalog-count muted" id="catalogCount">Cargando títulos…</p></div>
+      <div class="tabs catalog-type-tabs"><a class="chip ${type === "movie" ? "on" : ""}" href="${catalogHref("movie", {})}">Películas</a><a class="chip ${type === "tv" ? "on" : ""}" href="${catalogHref("tv", {})}">Series</a></div></div>
+    <div class="filters catalog-filters">
+      <label>Orden<select id="fSort">${SORT_OPTIONS[type].map(([v,n]) => `<option value="${v}" ${v === sortKey ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <label>Año<select id="fYear">${years.map(y => `<option value="${y}" ${y === yr ? "selected" : ""}>${y || "Todos"}</option>`).join("")}</select></label>
+      <label>Idioma<select id="fLang">${LANGUAGES.map(([v,n]) => `<option value="${v}" ${v === lang ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <label>Género<select id="fGenre"><option value="">Todos</option>${genreOptions.map(g => `<option value="${g.slug}" ${g.slug === genreSlug ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>
+      ${type === "tv" ? `<label>Plataforma<select id="fNetwork"><option value="">Todas</option>${CATALOG_NETWORKS.options().map(n => `<option value="${n.slug}" ${n.slug === networkSlug ? "selected" : ""}>${esc(n.name)}</option>`).join("")}</select></label>` : ""}
     </div>
-    <div class="chips"><a class="chip ${genre ? "" : "on"}" href="${link({genero:""})}">Todos</a>${Object.entries(GENRES[type]).map(([id, n]) => `<a class="chip ${id === genre ? "on" : ""}" href="${link({genero:id})}">${esc(n)}</a>`).join("")}</div>
-    <div class="grid" id="grid"></div></div>`;
-  $("#fSort").onchange = e => location.hash = link({orden:e.target.value});
-  $("#fYear").onchange = e => location.hash = link({anio:e.target.value});
-  $("#fLang").onchange = e => location.hash = link({idioma:e.target.value});
-  const params = {sort_by:sort, with_genres:genre, with_original_language:lang, include_adult:false};
+    <div class="chips genre-chips"><a class="chip ${genreSlug ? "" : "on"}" href="${link({genre:""})}">Todos</a>${genreOptions.map(g => `<a class="chip ${g.slug === genreSlug ? "on" : ""}" href="${link({genre:g.slug})}">${esc(g.name)}</a>`).join("")}</div>
+    ${active.length ? `<div class="active-chips"><span>Filtros:</span>${active.map(([name, href]) => `<a class="chip on" href="${href}">${esc(name)} ×</a>`).join("")}<a class="clear-filters" href="${catalogHref(type, {})}">Limpiar todo</a></div>` : ""}
+    <div class="grid catalog-grid" id="grid"></div></div>`;
+  $("#fSort").onchange = e => location.hash = link({sort:e.target.value});
+  $("#fYear").onchange = e => location.hash = link({year:e.target.value});
+  $("#fLang").onchange = e => location.hash = link({original_language:e.target.value});
+  $("#fGenre").onchange = e => location.hash = link({genre:e.target.value});
+  const networkSelect = $("#fNetwork"); if (networkSelect) networkSelect.onchange = e => location.hash = link({network:e.target.value});
+  const params = {sort_by:sort, include_adult:false};
+  if (genreId) params.with_genres = genreId;
+  if (networkId) params.with_networks = networkId;
+  if (lang) params.with_original_language = lang;
   if (yr) params[type === "movie" ? "primary_release_year" : "first_air_date_year"] = yr;
-  if (sort.startsWith("vote_average")) params["vote_count.gte"] = 300;
-  if (sort.startsWith(dateKey)) params[dateKey + ".lte"] = today;
-  infiniteGrid($("#grid"), "/discover/" + type, params, type, x => x.poster_path);
+  if (sortKey === "top-rated") params["vote_count.gte"] = 200;
+  if (sortKey === "upcoming"){ params["primary_release_date.gte"] = today; params.region = REGION; }
+  infiniteGrid($("#grid"), "/discover/" + type, params, type, x => x.poster_path && x.media_type !== "person", null, {
+    page:Number(q.get("page")) || 1,
+    countSelector:"#catalogCount",
+    render:(item, index) => card(item, type, { rank:0, extended:q.get("view") === "extendido" })
+  });
 }
 
 function trending(q){
-  document.title = "Tendencias — CINENOVA";
-  setSeo("Tendencias — CINENOVA", "Consulta las películas y series más populares del momento.", "/tendencias");
-  const win = q.get("periodo") === "semana" ? "week" : "day";
-  const media = ["movie","tv"].includes(q.get("tipo")) ? q.get("tipo") : "all";
-  const l = (p, t) => `#/tendencias?periodo=${p}&tipo=${t}`;
-  const pw = win === "week" ? "semana" : "hoy";
-  app.innerHTML = `<div class="page"><h1>Tendencias</h1>
-    <div class="tabs"><a class="chip ${win === "day" ? "on" : ""}" href="${l("hoy", media)}">Hoy</a><a class="chip ${win === "week" ? "on" : ""}" href="${l("semana", media)}">Esta semana</a></div>
-    <div class="tabs"><a class="chip ${media === "all" ? "on" : ""}" href="${l(pw, "all")}">Todo</a><a class="chip ${media === "movie" ? "on" : ""}" href="${l(pw, "movie")}">Películas</a><a class="chip ${media === "tv" ? "on" : ""}" href="${l(pw, "tv")}">Series</a></div>
-    <div class="grid" id="grid"></div></div>`;
-  infiniteGrid($("#grid"), `/trending/${media}/${win}`, {}, media === "all" ? undefined : media, x => x.poster_path && x.media_type !== "person");
+  const win = q.get("time") === "week" ? "week" : "day";
+  const mediaParam = q.get("tipo") || "todas";
+  const media = mediaParam === "pelicula" ? "movie" : mediaParam === "serie" ? "tv" : "all";
+  const winLabel = win === "week" ? "esta semana" : "hoy";
+  document.title = `Tendencias ${winLabel} — CINENOVA`;
+  setSeo(`Tendencias ${winLabel} — CINENOVA`, "Consulta las películas y series más populares del momento.", "/tendencias");
+  const link = (time, tipo) => `#/tendencias?time=${time}&tipo=${tipo}`;
+  app.innerHTML = `<div class="page catalog-page">
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"}, {label:"Tendencias"}]) : ""}
+    <div class="catalog-head"><div><h1>Tendencias ${win === "week" ? "semanales" : "de hoy"}</h1><p class="catalog-count muted" id="catalogCount">Cargando títulos…</p></div></div>
+    <div class="tabs"><a class="chip ${win === "day" ? "on" : ""}" href="${link("day", mediaParam)}">Hoy</a><a class="chip ${win === "week" ? "on" : ""}" href="${link("week", mediaParam)}">Semanal</a></div>
+    <div class="tabs"><a class="chip ${mediaParam === "todas" ? "on" : ""}" href="${link(win, "todas")}">Todos</a><a class="chip ${mediaParam === "pelicula" ? "on" : ""}" href="${link(win, "pelicula")}">Películas</a><a class="chip ${mediaParam === "serie" ? "on" : ""}" href="${link(win, "serie")}">Series</a></div>
+    <div class="grid catalog-grid ranking-grid" id="grid"></div></div>`;
+  infiniteGrid($("#grid"), `/trending/${media}/${win}`, {}, media === "all" ? undefined : media, x => x.poster_path && x.media_type !== "person", null, {
+    countSelector:"#catalogCount",
+    render:(item, index) => card(item, media === "all" ? item.media_type : media, { rank:index + 1 })
+  });
 }
 
 function listPage(k){
@@ -922,8 +1043,10 @@ function listPage(k){
 }
 
 function search(q){
-  const query = (q.get("q") || "").trim(), tipo = q.get("tipo") || "multi";
-  const quickLinks = kidsModeEnabled ? [["Películas infantiles","#/lista/infantiles"],["Series infantiles","#/lista/infantiles-series"],["Animación familiar","#/lista/infantiles-animacion"],["Dibujos animados","#/lista/infantiles-dibujos"]] : [["Tendencias","#/lista/top-peliculas"],["Acción","#/lista/genero-28"],["Anime","#/lista/anime"],["Ciencia ficción","#/lista/genero-878"],["Comedia","#/lista/genero-35"],["Terror","#/lista/genero-27"],["Doramas","#/lista/doramas"]];
+  const query = (q.get("q") || "").trim();
+  const tipoParam = ["pelicula","serie","persona"].includes(q.get("tipo")) ? q.get("tipo") : ["movie","tv","person"].includes(q.get("tipo")) ? ({movie:"pelicula",tv:"serie",person:"persona"}[q.get("tipo")]) : "todas";
+  const tipo = tipoParam === "pelicula" ? "movie" : tipoParam === "serie" ? "tv" : tipoParam === "persona" ? "person" : "multi";
+  const quickLinks = kidsModeEnabled ? [["Películas infantiles","#/explorar?tipo=pelicula&genre=family"],["Series infantiles","#/explorar?tipo=serie&genre=kids"],["Animación","#/explorar?tipo=pelicula&genre=animation"]] : [["Tendencias","#/tendencias"],["Acción","#/explorar?tipo=pelicula&genre=action"],["Anime","#/explorar?tipo=serie&genre=animation"],["Ciencia ficción","#/explorar?tipo=pelicula&genre=science-fiction"],["Comedia","#/explorar?tipo=pelicula&genre=comedy"],["Terror","#/explorar?tipo=pelicula&genre=horror"],["Doramas","#/explorar?tipo=serie&original_language=ko"]];
   document.title = `Buscar: ${query} — CINENOVA`;
   setSeo(query ? `Buscar: ${query} — CINENOVA` : "Buscar — CINENOVA", query ? `Resultados de búsqueda para ${query} en CINENOVA.` : "Busca películas, series y personas.", "/buscar", null, "noindex, follow");
   const form = `<form class="search-page-form" id="searchForm"><input id="searchQuery" type="search" value="${esc(query)}" ${isTvMode ? "readonly" : ""} placeholder="Buscar películas, series o actores" aria-label="Buscar películas, series o actores"><button class="btn primary" type="submit">Buscar</button></form>`;
@@ -934,10 +1057,14 @@ function search(q){
   }
   const l = t => `#/buscar?q=${encodeURIComponent(query)}&tipo=${t}`;
   app.innerHTML = `<div class="page search-page"><h1>Resultados para “${esc(query)}”</h1>${form}
-    <div class="tabs">${[["multi","Todo"],["movie","Películas"],["tv","Series"],...(kidsModeEnabled?[]:[["person","Personas"]])].map(([v, n]) => `<a class="chip ${v === tipo ? "on" : ""}" href="${l(v)}">${n}</a>`).join("")}</div>
+    <p class="catalog-count muted" id="searchCount">Buscando…</p>
+    <div class="tabs">${[["todas","Todo"],["pelicula","Películas"],["serie","Series"],...(kidsModeEnabled?[]:[["persona","Personas"]])].map(([v, n]) => `<a class="chip ${v === tipoParam ? "on" : ""}" href="${l(v)}">${n}</a>`).join("")}</div>
     <div class="grid" id="grid"></div></div>`;
   bindSearchForm();
-  infiniteGrid($("#grid"), "/search/" + tipo, {query, include_adult:false}, tipo === "multi" ? undefined : tipo, x => (x.poster_path || x.profile_path) && (!kidsModeEnabled || isChildCatalogItem(x, tipo === "multi" ? x.media_type : tipo)));
+  infiniteGrid($("#grid"), "/search/" + tipo, {query, include_adult:false}, tipo === "multi" ? undefined : tipo, x => (x.poster_path || x.profile_path) && (!kidsModeEnabled || isChildCatalogItem(x, tipo === "multi" ? x.media_type : tipo)), null, {
+    countSelector:"#searchCount",
+    render:(item, index) => tipo === "person" || item.media_type === "person" ? personCard(item) : card(item, tipo === "multi" ? item.media_type : tipo, { rank:index + 1 })
+  });
 }
 function bindSearchForm(){
   const input = $("#searchQuery");
@@ -993,7 +1120,7 @@ function providersHTML(p){
   return h || `<p class="muted">Sin plataformas disponibles en esta región.</p>`;
 }
 
-async function detail(type, id){
+async function detail(type, id, options = {}){
   const numericId = String(id).match(/^\d+/)?.[0] || "";
   if (!numericId) return notFound();
   id = numericId;
@@ -1013,7 +1140,8 @@ async function detail(type, id){
   remember(d, type);
   const title = titleOf(d);
   const currentParts=parseHash().parts;
-  if (!/-/.test(currentParts[1]||"")) history.replaceState(null,"",`/#/${type}/${id}-${encodeURIComponent(slugifyTitle(title))}`);
+  const expectedSlug = `${id}-${encodeURIComponent(slugifyTitle(title))}`;
+  if (currentParts[1] !== expectedSlug) history.replaceState(null,"",`/#/${publicType(type)}/${expectedSlug}`);
   const overlayPlayback = isNativeApp() || isTvMode;
   const tvApp = isNativeApp() && isTvMode;
   document.title = title + " — CINENOVA";
@@ -1059,16 +1187,27 @@ async function detail(type, id){
   ].filter(Boolean).map(([k, v]) => `<div><b>${k}</b>${v}</div>`).join("");
   const seasons = type === "tv" ? (d.seasons || []).filter(s => s.season_number > 0) : [];
   const seasonList = seasons.length ? seasons : (d.seasons || []);
-  const initialSeason = seasonList.find(s => s.season_number === 1) || seasonList[0];
+  const requestedSeason = Number(options.season) || 0;
+  const initialSeason = seasonList.find(s => s.season_number === requestedSeason) || seasonList.find(s => s.season_number === 1) || seasonList[0];
   const initialSeasonNumber = initialSeason?.season_number || 1;
   const initialEpisodeCount = initialSeason?.episode_count || 1;
+  const initialEpisodeNumber = Number(options.episode) || 0;
   const episodeBrowserHTML = type === "tv" ? `<section class="episode-browser ${overlayPlayback ? "episode-browser-app" : ""}" aria-label="Capítulos de la serie">
       <div class="episode-browser-head"><label class="season-picker">Temporada<select id="playSeason">${seasonList.map(s => `<option value="${s.season_number}" data-episodes="${s.episode_count}" ${s.season_number === initialSeasonNumber ? "selected" : ""}>${esc(s.name)}</option>`).join("") || '<option value="1" data-episodes="1">Temporada 1</option>'}</select></label>
         <div><h3>Episodios</h3><p id="episodeSeasonLabel">Temporada ${initialSeasonNumber} · Elegí un capítulo para reproducir.</p></div>
       </div><div class="episode-list" id="episodeList" aria-live="polite"></div></section>` : "";
 
+  const genreChips = (d.genres || []).map(g => {
+    const slug = CATALOG_GENRES.slugFor(type, g.id);
+    return slug ? `<a class="chip" href="${catalogHref(type, {genre:slug})}">${esc(g.name)}</a>` : `<span class="chip">${esc(g.name)}</span>`;
+  }).join("");
+  const networkChips = type === "tv" ? (d.networks || []).map(n => {
+    const slug = CATALOG_NETWORKS.slugFor(n.id);
+    return slug ? `<a class="chip" href="${catalogHref("tv", {network:slug})}">${esc(n.name)}</a>` : `<span class="chip">${esc(n.name)}</span>`;
+  }).join("") : "";
   app.innerHTML = `
-  <section class="dhero" style="background-image:url('${img(d.backdrop_path, "original")}')">
+  ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:type === "tv" ? "Series" : "Películas", href:type === "tv" ? "#/series" : "#/peliculas"},{label:title}]) : ""}
+  <section class="dhero" style="background-image:url('${img(d.backdrop_path, "w1280")}')">
     <div class="dinner">
       <div class="dposter">${d.poster_path ? `<img src="${img(d.poster_path, "w500")}" alt="">` : `<div class="noimg" style="aspect-ratio:2/3">${esc(title)}</div>`}</div>
       <div class="dinfo">
@@ -1076,7 +1215,7 @@ async function detail(type, id){
         <h1>${esc(title)}</h1>
         ${otitle && otitle !== title ? `<div class="otitle">${esc(otitle)}</div>` : ""}
         <div class="facts">${facts}</div>
-        <div class="chips">${(d.genres || []).map(g => `<a class="chip" href="#/${type === "movie" ? "peliculas" : "series"}?genero=${g.id}">${esc(g.name)}</a>`).join("")}</div>
+        <div class="chips">${genreChips}${networkChips}</div>
         ${d.tagline ? `<p class="tagline">“${esc(d.tagline)}”</p>` : ""}
         <p class="overview">${esc(d.overview || "Sin sinopsis disponible.")}</p>
         <div class="actions">
@@ -1111,10 +1250,13 @@ async function detail(type, id){
     const seasonSel = $("#playSeason");
     const updateEpisodes = () => {
       const label = $("#episodeSeasonLabel"); if (label) label.textContent = `Temporada ${seasonSel.value} · Elegí un capítulo para reproducir.`;
+      const seasonSlug = `${d.id}-${encodeURIComponent(slugifyTitle(title))}`;
+      history.replaceState(null, "", `#/serie/${seasonSlug}/temporada-${seasonSel.value}`);
       loadSeason(d.id, seasonSel.value);
     };
     seasonSel.onchange = updateEpisodes;
-    loadSeason(d.id, initialSeasonNumber);
+    loadSeason(d.id, initialSeasonNumber, initialEpisodeNumber);
+    if (options.play) requestAnimationFrame(() => startDetailPlayback(d.id, "tv", initialSeasonNumber, initialEpisodeNumber || 1));
   }
 }
 function activateDetailTab(key){
@@ -1122,7 +1264,7 @@ function activateDetailTab(key){
   $$("[data-detail-tab]").forEach(tab => { const active = tab.dataset.detailTab === key; tab.classList.toggle("active", active); tab.setAttribute("aria-selected", String(active)); });
   $$(".detail-panel").forEach(panel => { panel.hidden = panel.id !== `panel-${key}`; });
 }
-async function loadSeason(id, n){
+async function loadSeason(id, n, currentEpisode = 0){
   const numericId = String(id).match(/^\d+/)?.[0] || "";
   const t = routeToken, request = ++episodeRequestToken, box = $("#episodeList");
   if (!box || !numericId) return;
@@ -1135,14 +1277,84 @@ async function loadSeason(id, n){
     const seriesTitle = currentDetailContext?.title || "";
     const seriesPoster = currentDetailContext?.posterPath || "";
     const offlineEpisodes = canUseOfflineDownloads();
-    const cardTag = offlineEpisodes ? "div" : "button";
-    const cardAttrs = offlineEpisodes ? ' role="button" tabindex="0"' : "";
-    box.innerHTML = (s.episodes || []).map(e => `<${cardTag} class="episode-card"${cardAttrs} data-act="play-episode" data-type="tv" data-id="${id}" data-season="${n}" data-episode="${e.episode_number}" data-runtime="${Number(e.runtime) || 0}" data-search="${esc(e.name || "").toLowerCase()}" aria-label="Reproducir temporada ${n}, episodio ${e.episode_number}: ${esc(e.name || "")}">
-      <span class="episode-thumb">${e.still_path ? `<img loading="lazy" src="${img(e.still_path, "w300")}" alt="">` : '<span class="episode-thumb-fallback"></span>'}</span>
-      <span class="episode-meta"><span class="episode-number">E${String(e.episode_number).padStart(2, "0")}</span><strong>${esc(e.name || "Episodio " + e.episode_number)}</strong></span>
-      ${offlineEpisodes ? offlineDownloadButton({tmdbId:id, mediaType:"tv", season:n, episode:e.episode_number, title:`${seriesTitle} · T${n} E${e.episode_number} ${e.name || ""}`.trim(), posterPath:seriesPoster}) : ""}
-    </${cardTag}>`).join("") || '<p class="episode-empty">No hay capítulos disponibles para esta temporada.</p>';
+    const downloadHTML = offlineEpisodes ? episode => offlineDownloadButton({tmdbId:id, mediaType:"tv", season:n, episode:episode.episode_number, title:`${seriesTitle} · T${n} E${episode.episode_number} ${episode.name || ""}`.trim(), posterPath:seriesPoster}) : null;
+    const config = { seriesId:id, seriesTitle, season:Number(n) || 1, currentEpisode:Number(currentEpisode) || 0, isWatched:(season, ep) => isWatched(id, season, ep), downloadHTML };
+    box.innerHTML = (s.episodes || []).map(e => UI.episodeCard
+      ? UI.episodeCard(e, config)
+      : `<a class="episode-card ${isWatched(id, n, e.episode_number) ? "watched" : ""}" href="${episodeHref(id, seriesTitle, n, e.episode_number)}" data-season="${n}" data-episode="${e.episode_number}"><span class="episode-thumb">${e.still_path ? `<img loading="lazy" src="${img(e.still_path, "w300")}" alt="">` : '<span class="episode-thumb-fallback"></span>'}</span><span class="episode-meta"><span class="episode-number">E${String(e.episode_number).padStart(2, "0")}</span><strong>${esc(e.name || "Episodio " + e.episode_number)}</strong></span></a>`
+    ).join("") || '<p class="episode-empty">No hay capítulos disponibles para esta temporada.</p>';
   }catch(e){ if (t === routeToken && request === episodeRequestToken) box.innerHTML = '<p class="episode-empty">No se pudieron cargar los capítulos. Vuelve a elegir la temporada para reintentar.</p>'; }
+}
+async function episodeView(id, season, episode, slug){
+  const t = routeToken;
+  app.innerHTML = '<div class="dsk"></div>';
+  let d;
+  try{ d = await api(`/tv/${id}`, {append_to_response:"credits,videos,recommendations,external_ids", include_video_language:"es,en,null"}); }
+  catch(e){ if (t === routeToken) notFound(); return; }
+  if (t !== routeToken) return;
+  if (!d.overview){ try{ d.overview = (await api(`/tv/${id}`, {language:"en-US"})).overview; }catch(e){} }
+  if (t !== routeToken) return;
+  if (kidsModeEnabled && !isChildApprovedDetail(d, "tv")){ app.innerHTML = '<div class="page"><h1>No disponible en modo infantil</h1><a class="btn primary" href="#/">Volver al inicio</a></div>'; return; }
+  let seasonData;
+  try{ seasonData = await api(`/tv/${id}/season/${season}`); }
+  catch(e){ if (t === routeToken) notFound(); return; }
+  if (t !== routeToken) return;
+  const episodes = (seasonData.episodes || []).slice().sort((a, b) => a.episode_number - b.episode_number);
+  const index = episodes.findIndex(e => Number(e.episode_number) === Number(episode));
+  if (index < 0) return notFound();
+  const ep = episodes[index];
+  const title = titleOf(d), seriesSlug = title;
+  const numberLabel = `T${season} · E${episode}`;
+  const runtime = Number(ep.runtime) || Number(d.episode_run_time?.[0]) || 0;
+  const still = ep.still_path || d.backdrop_path || d.poster_path;
+  const fav = isFav("tv", d.id);
+  const prevEpisode = index > 0 ? episodes[index - 1] : null;
+  const nextEpisode = index < episodes.length - 1 ? episodes[index + 1] : null;
+  const seasonNumbers = (d.seasons || []).filter(s => s.season_number > 0).map(s => s.season_number);
+  let prevSeason = null, nextSeason = null;
+  if (!prevEpisode){
+    const previous = seasonNumbers.filter(n => n < season).sort((a, b) => b - a)[0];
+    if (previous){
+      try{ const ps = await api(`/tv/${id}/season/${previous}`); const list = (ps.episodes || []).slice().sort((a, b) => b.episode_number - a.episode_number); if (list[0]) prevSeason = { season:previous, episode:list[0].episode_number }; }catch(e){}
+    }
+  }
+  if (!nextEpisode){
+    const next = seasonNumbers.filter(n => n > season).sort((a, b) => a - b)[0];
+    if (next){
+      try{ const ns = await api(`/tv/${id}/season/${next}`); const list = (ns.episodes || []).slice().sort((a, b) => a.episode_number - b.episode_number); if (list[0]) nextSeason = { season:next, episode:list[0].episode_number }; }catch(e){}
+    }
+  }
+  if (t !== routeToken) return;
+  currentDetailContext = {id:d.id, type:"tv", title, runTime:runtime || 45, posterPath:d.poster_path || ""};
+  remember(d, "tv");
+  const seoTitle = `${title} — ${numberLabel}${ep.name ? ` · ${ep.name}` : ""} — CINENOVA`;
+  document.title = seoTitle;
+  setSeo(seoTitle, ep.overview || d.overview || `Episodio ${episode} de ${title}.`, `/serie/${id}`);
+  const prev = prevEpisode ? { season, episode:prevEpisode.episode_number } : prevSeason;
+  const next = nextEpisode ? { season, episode:nextEpisode.episode_number } : nextSeason;
+  const navLink = (target, label, cls) => target ? `<a class="btn ghost episode-nav ${cls}" href="${episodeHref(id, seriesSlug, target.season, target.episode)}">${label}</a>` : "";
+  const download = canUseOfflineDownloads() ? offlineDownloadButton({tmdbId:id, mediaType:"tv", season, episode, title:`${title} · T${season} E${episode} ${ep.name || ""}`.trim(), posterPath:d.poster_path || ""}) : "";
+  app.innerHTML = `<article class="page episode-view">
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Series", href:"#/series"},{label:title, href:detailHref("tv", d)},{label:numberLabel}]) : ""}
+    <div class="episode-view-grid">
+      <div class="episode-view-media">${still ? `<img src="${img(still, "w1280")}" alt="${esc(ep.name || numberLabel)}">` : '<div class="episode-thumb-fallback"></div>'}</div>
+      <div class="episode-view-info">
+        <span class="tag">Serie · Temporada ${season} · Episodio ${episode}</span>
+        <h1>${esc(title)}</h1>
+        <h2>${esc(ep.name || `Episodio ${episode}`)}</h2>
+        <div class="facts"><span class="rating">★ ${score(d.vote_average)}</span>${ep.air_date ? `<span>${fmtDate(ep.air_date)}</span>` : ""}${runtime ? `<span>${runtime} min</span>` : ""}${isWatched(id, season, episode) ? '<span class="episode-seen">✓ Visto</span>' : ""}</div>
+        <p class="overview">${esc(ep.overview || "Sin sinopsis disponible para este episodio.")}</p>
+        <div class="actions">
+          <button class="btn primary" type="button" data-act="episode-view-play" data-id="${id}" data-season="${season}" data-episode="${episode}" data-name="${esc(ep.name || "")}" data-runtime="${runtime}">▶ Reproducir episodio</button>
+          ${download}
+          <button class="btn ghost ${fav ? "fav-on" : ""}" type="button" data-act="fav" data-type="tv" data-id="${id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
+        </div>
+        <div class="episode-nav-row">${navLink(prev, "‹ Anterior", "prev")}${navLink(next, "Siguiente ›", "next")}</div>
+        <a class="season-back" href="${detailHref("tv", d)}?temporada=${season}">Ver todos los episodios de la temporada ${season}</a>
+      </div>
+    </div>
+    ${UI.breadcrumbs ? `<section class="block episode-other"><h2>Más episodios de la temporada</h2><div class="episode-grid">${episodes.map(e => UI.episodeCard ? UI.episodeCard(e, {seriesId:id, seriesTitle:title, season, currentEpisode:episode, isWatched:(s, n) => isWatched(id, s, n), downloadHTML:null}) : "").join("")}</div></section>` : ""}
+  </article>`;
 }
 function filterEpisodeCards(query){
   const q = String(query || "").trim().toLocaleLowerCase("es");
@@ -1295,6 +1507,9 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}){
   lastPlaybackTrigger = document.activeElement;
   if(currentDetailContext) currentDetailContext.id=id;
   currentPlayerContext=makePlayerContext(type,season,episode,metadata);
+  const continueTitle = currentDetailContext?.title || currentPlayerContext?.title || "";
+  recordContinue({id, type, title:continueTitle, poster_path:currentDetailContext?.posterPath || "", vote_average:0, season:type === "tv" ? Number(season) || 1 : 0, episode:type === "tv" ? Number(episode) || 1 : 0});
+  if (type === "tv") markWatched(id, season, episode);
   const displayTitle=playerDisplayTitle(currentPlayerContext, season, episode);
   $(".player-next-ep-btn")?.setAttribute("hidden","");
   const overlayPlayback = isNativeApp() || isTvMode;
@@ -1620,6 +1835,21 @@ async function person(id){
 
 const favs = () => store.get("mi_lista", []);
 const isFav = (type, id) => favs().some(f => f.type === type && f.id == id);
+const CONTINUE_KEY = "cinenova_continue";
+const continueItems = () => store.get(CONTINUE_KEY, []).filter(x => x && x.id && x.type);
+function recordContinue(item){
+  if (!item?.id || !item?.type) return;
+  const list = continueItems().filter(x => !(x.type === item.type && String(x.id) === String(item.id)));
+  list.unshift({...item, updated:Date.now()});
+  store.set(CONTINUE_KEY, list.slice(0, 20));
+}
+const watchedKey = id => `cinenova_watched_${String(id).replace(/\D+/g, "")}`;
+const watchedList = id => store.get(watchedKey(id), []);
+const isWatched = (id, season, episode) => watchedList(id).includes(`${Number(season)}x${Number(episode)}`);
+function markWatched(id, season, episode){
+  const list = watchedList(id), key = `${Number(season)}x${Number(episode)}`;
+  if (!list.includes(key)){ list.push(key); store.set(watchedKey(id), list.slice(-2000)); }
+}
 function toggleFav(type, id){
   const l = favs(), i = l.findIndex(f => f.type === type && f.id == id);
   if (i >= 0){ l.splice(i, 1); toast("Quitado de Mi lista"); }
@@ -1653,10 +1883,9 @@ function hashFromPath(){
   if (location.hash) return;
   const p = location.pathname.replace(/^\/+|\/+$/g, "");
   if (!p) return;
-  const map = {pelicula:"movie", serie:"tv"};
   const parts = p.split("/");
-  if (map[parts[0]] && parts[1]) history.replaceState(null, "", `/#/${map[parts[0]]}/${encodeURIComponent(parts[1])}`);
-  else if (["peliculas","series","tendencias","buscar","anime","doramas","mi-lista","terminos","privacidad","dmca","contacto"].includes(parts[0]) || parts[0] === "lista") history.replaceState(null, "", `/#/${p}`);
+  if (["pelicula","serie"].includes(parts[0]) && parts[1]) history.replaceState(null, "", `/#/${parts.join("/")}`);
+  else if (["peliculas","series","explorar","tendencias","buscar","anime","doramas","mi-lista","terminos","privacidad","dmca","contacto"].includes(parts[0]) || parts[0] === "lista") history.replaceState(null, "", `/#/${p}`);
 }
 let currentRouteHash = null;
 const routeTrail = [];
@@ -1677,14 +1906,18 @@ function router(){
   requestAnimationFrame(() => { window.scrollTo(0, 0); document.documentElement.style.removeProperty("scroll-behavior"); });
   const activeRoute = parts[0] === "lista"
     ? ((parts[1] || "").startsWith("infantiles") ? "infantiles" : (parts[1] || "lista"))
+    : parts[0] === "explorar" ? (["serie","tv"].includes(q.get("tipo")) ? "series" : "peliculas")
+    : parts[0] === "pelicula" ? "peliculas"
+    : parts[0] === "serie" ? "series"
     : (parts[0] || "");
   document.body.classList.toggle("home-route", !activeRoute);
   $$(`[data-r]`).forEach(a => a.classList.toggle("active", a.dataset.r === activeRoute));
   const [a, b] = parts;
-  if (kidsModeEnabled && a && !(a === "lista" && (b || "").startsWith("infantiles")) && a !== "buscar" && a !== "movie" && a !== "tv") { location.hash = "#/"; return; }
+  if (kidsModeEnabled && a && !(a === "lista" && (b || "").startsWith("infantiles")) && a !== "buscar" && !["movie","tv","pelicula","serie"].includes(a)) { location.hash = "#/"; return; }
   if (!a) return home();
-  if (a === "peliculas") return explore("movie", q);
-  if (a === "series") return explore("tv", q);
+  if (a === "peliculas") return catalogPage("movie", q);
+  if (a === "series") return catalogPage("tv", q);
+  if (a === "explorar") return catalogPage(null, q);
   if (a === "tendencias") return trending(q);
   if (a === "anime") return listPage("anime");
   if (a === "doramas") return listPage("doramas");
@@ -1693,10 +1926,19 @@ function router(){
   if (a === "descargas") return canUseOfflineDownloads() ? downloadsView() : notFound();
   if (a === "mi-lista") return myList();
   if (LEGAL_PAGES[a]) return legalPage(a);
-  if ((a === "movie" || a === "tv") && b){
+  if (["movie","tv","pelicula","serie"].includes(a) && b){
+    const type = a === "movie" || a === "pelicula" ? "movie" : "tv";
     const numericId = String(parseInt(b, 10) || "").match(/^\d+/)?.[0] || "";
-    if (numericId) return detail(a, numericId);
-    return notFound();
+    if (!numericId) return notFound();
+    if (a === "movie" || a === "tv"){
+      const canonical = `#/${publicType(type)}/${b}`;
+      if (location.hash !== canonical) history.replaceState(null, "", canonical);
+    }
+    const seasonMatch = (parts[2] || "").match(/^temporada-(\d+)$/);
+    const episodeMatch = (parts[3] || "").match(/^episodio-(\d+)$/);
+    if (type === "tv" && seasonMatch && episodeMatch) return episodeView(numericId, Number(seasonMatch[1]), Number(episodeMatch[1]), b);
+    if (type === "tv" && seasonMatch) return detail("tv", numericId, { season:Number(seasonMatch[1]), focusSeason:true });
+    return detail(type, numericId, { season:Number(q.get("temporada")) || 0, episode:Number(q.get("episodio")) || 0, play:q.get("play") === "1" });
   }
   if (a === "person" && b) return person(b);
   notFound();
@@ -2100,6 +2342,12 @@ document.addEventListener("click", e => {
       const season = Number($("#playSeason")?.value || 1), episode = Number($("#playEpisode")?.value || 1);
       startDetailPlayback(act.dataset.id, act.dataset.type, season, episode, {name:act.closest(".episode-card")?.querySelector(".episode-meta strong")?.textContent?.trim()});
     }
+    if (a === "episode-view-play"){
+      const id = act.dataset.id, season = Number(act.dataset.season) || 1, episode = Number(act.dataset.episode) || 1;
+      const meta = { name:act.dataset.name || "", runtime:Number(act.dataset.runtime) || 0 };
+      if (isNativeApp() || isTvMode) startDetailPlayback(id, "tv", season, episode, meta);
+      else location.hash = `#/serie/${id}-${encodeURIComponent(slugifyTitle(currentDetailContext?.title || ""))}?temporada=${season}&episodio=${episode}&play=1`;
+    }
     if (a === "play-current-episode" || a === "play-episode"){
       const season = Number(act.dataset.season || $("#playSeason")?.value || 1);
       const episode = Number(act.dataset.episode || $("#playEpisode")?.value || 1);
@@ -2118,9 +2366,111 @@ document.addEventListener("click", e => {
   if (sc){ e.preventDefault(); document.getElementById(sc.dataset.scroll)?.scrollIntoView({behavior:"smooth"}); return; }
 });
 
+/* ===== CABECERA: BUSCADOR Y NOTIFICACIONES ===== */
+const SEARCH_PLACEHOLDERS = ["Buscar películas", "Buscar series", "Buscar documentales", "Buscar anime", "Buscar actores"];
+function setupHeaderSearch(){
+  const form = $("#headerSearch"), input = $("#headerSearchInput"), box = $("#searchSuggest");
+  if (!form || !input || !box) return;
+  const close = () => { box.hidden = true; box.innerHTML = ""; input.setAttribute("aria-expanded", "false"); };
+  if (isTvMode){
+    input.readOnly = true;
+    input.addEventListener("focus", () => { close(); location.hash = "#/buscar"; });
+    return;
+  }
+  let timer = 0, requestSeq = 0;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    const query = input.value.trim();
+    if (!query){ close(); return; }
+    timer = setTimeout(async () => {
+      const seq = ++requestSeq;
+      try{
+        const data = await api("/search/multi", {query, include_adult:false});
+        if (seq !== requestSeq) return;
+        const items = (data.results || []).filter(x => x.media_type !== "person" && x.poster_path).slice(0, 6);
+        if (!items.length){ box.innerHTML = '<p class="suggest-empty">Sin resultados.</p>'; box.hidden = false; input.setAttribute("aria-expanded", "true"); return; }
+        box.innerHTML = items.map(item => {
+          const type = typeOf(item, "movie"), title = titleOf(item);
+          const href = CINE.mediaHref ? CINE.mediaHref(type, item) : detailHref(type, item);
+          return `<a class="suggest-item" href="${href}"><img loading="lazy" src="${img(item.poster_path, "w92")}" alt=""><span><strong>${esc(title)}</strong><small>${typeName(type)} · ${year(item) || "—"}</small></span></a>`;
+        }).join("") + `<a class="suggest-all" href="#/buscar?q=${encodeURIComponent(query)}">Ver todos los resultados de “${esc(query)}”</a>`;
+        box.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      }catch(e){ if (seq === requestSeq) close(); }
+    }, 350);
+  });
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    const query = input.value.trim();
+    if (!query) return;
+    close();
+    location.hash = `#/buscar?q=${encodeURIComponent(query)}`;
+  });
+  box.addEventListener("click", e => { if (e.target.closest("a")) close(); });
+  document.addEventListener("click", e => { if (!form.contains(e.target) && !box.contains(e.target)) close(); });
+  let index = 0;
+  setInterval(() => {
+    if (document.activeElement === input || input.value) return;
+    index = (index + 1) % SEARCH_PLACEHOLDERS.length;
+    input.placeholder = SEARCH_PLACEHOLDERS[index];
+  }, 4500);
+}
+const NOTIFICATIONS_KEY = "cinenova_notifications_v1";
+function notificationState(){ return store.get(NOTIFICATIONS_KEY, {day:"", items:[], read:[]}); }
+function updateNotificationBadge(){
+  const button = $("#notifBtn"), dot = $("#notifDot");
+  if (!button || !dot) return;
+  const state = notificationState();
+  const unread = (state.items || []).filter(item => !(state.read || []).includes(String(item.id))).length;
+  dot.hidden = unread === 0;
+  button.setAttribute("aria-label", unread ? `Notificaciones, ${unread} nuevas` : "Notificaciones");
+}
+async function loadNotifications(force = false){
+  const state = notificationState();
+  const day = new Date().toISOString().slice(0, 10);
+  if (!force && state.day === day){ updateNotificationBadge(); return state; }
+  try{
+    const data = await api("/tv/on_the_air");
+    const items = (data.results || []).filter(x => x.poster_path).slice(0, 12).map(item => {
+      const ep = item.last_episode_to_air || {};
+      return { id:item.id, title:titleOf(item), poster_path:item.poster_path, date:ep.air_date || item.first_air_date || "", season:Number(ep.season_number) || 0, episode:Number(ep.episode_number) || 0, vote_average:item.vote_average };
+    });
+    const next = {day, items, read:(state.read || []).filter(id => items.some(item => String(item.id) === String(id)))};
+    store.set(NOTIFICATIONS_KEY, next);
+    updateNotificationBadge();
+    return next;
+  }catch(e){ return state; }
+}
+function renderNotifications(force = false){
+  const panel = $("#notifPanel");
+  if (!panel) return;
+  if (!panel.hidden){ panel.hidden = true; return; }
+  panel.innerHTML = '<div class="notif-head"><h3>Nuevos episodios</h3><button type="button" data-notif-close aria-label="Cerrar">✕</button></div><p class="muted">Cargando…</p>';
+  panel.hidden = false;
+  loadNotifications(force).then(state => {
+    if (panel.hidden) return;
+    const items = state.items || [];
+    panel.innerHTML = `<div class="notif-head"><h3>Nuevos episodios</h3><button type="button" data-notif-close aria-label="Cerrar">✕</button></div>
+      ${items.length ? `<div class="notif-list">${items.map(item => {
+        const type = "tv", href = CINE.episodeHref && item.season ? CINE.episodeHref(item.id, item.title, item.season, item.episode || 1) : detailHref(type, item);
+        return `<a class="notif-item" href="${href}"><img loading="lazy" src="${img(item.poster_path, "w92")}" alt=""><span><strong>${esc(item.title)}</strong><small>${item.season ? `T${item.season} · E${item.episode}` : "Nuevo episodio"}${item.date ? ` · ${fmtDate(item.date)}` : ""}</small></span></a>`;
+      }).join("")}</div>` : '<p class="muted notif-empty">No hay novedades por ahora.</p>'}
+      <button class="btn ghost notif-refresh" type="button" data-notif-refresh>Actualizar</button>`;
+    const read = items.map(item => String(item.id));
+    store.set(NOTIFICATIONS_KEY, {...state, read:Array.from(new Set([...(state.read || []), ...read]))});
+    updateNotificationBadge();
+  });
+}
+
 /* ===== INICIO ===== */
 $("#yr").textContent = new Date().getFullYear();
 window.addEventListener("hashchange", router);
+$("#notifBtn")?.addEventListener("click", e => { e.preventDefault(); renderNotifications(); });
+document.addEventListener("click", e => {
+  if (e.target.closest("[data-notif-close]")){ const panel = $("#notifPanel"); if (panel) panel.hidden = true; return; }
+  if (e.target.closest("[data-notif-refresh]")){ renderNotifications(true); return; }
+  if (e.target.closest("[data-notif-open]")){ const panel = $("#notifPanel"); if (panel) panel.hidden = false; }
+});
 (async () => {
   hashFromPath();
   const localBrowser = (location.hostname === "127.0.0.1" || location.hostname === "localhost") && !isNativeApp();
@@ -2132,6 +2482,9 @@ window.addEventListener("hashchange", router);
   if (!localBrowser && typeof configData.apiBaseUrl === "string" && configData.apiBaseUrl.trim()) API_BASE_URL = configData.apiBaseUrl.trim().replace(/\/$/, "");
   await applyGatewayConfig(configData);
   try{ await loadGenres(); }catch(e){}
+  setupHeaderSearch();
+  updateNotificationBadge();
+  if (!isTvMode) loadNotifications();
   if (canUseOfflineDownloads()) refreshDownloads();
   router();
 })();

@@ -22,6 +22,23 @@ STATIC_ROOTS = {
 }
 UNLIMPLAY_PREFIX = "/unlimplay"
 TMDB_API_PREFIX = "/api/tmdb"
+
+
+def tmdb_cache_ttl(path: str) -> int:
+    clean = path.lstrip("/")
+    if re.match(r"^trending/", clean):
+        return 1800
+    if re.fullmatch(r"(movie|tv)/\d+(/season/\d+)?", clean):
+        return 21600
+    if re.fullmatch(r"(movie|tv)/\d+/(credits|videos|recommendations|similar|watch/providers|external_ids|keywords|release_dates|content_ratings)", clean):
+        return 21600
+    if re.match(r"^person/\d+", clean):
+        return 21600
+    if re.match(r"^genre/", clean):
+        return 86400
+    if re.match(r"^search/", clean):
+        return 600
+    return 3600
 UNLIMPLAY_AD_DOMAINS = (
     "doubleclick.net", "googlesyndication.com", "googleadservices.com",
     "imasdk.googleapis.com", "adnxs.com", "popads.net", "popcash.net",
@@ -484,7 +501,9 @@ class PeliskongHandler(SimpleHTTPRequestHandler):
             self.send_response(getattr(upstream, "status", upstream.code))
             self.send_header("Content-Type", upstream.headers.get("Content-Type", "application/json; charset=utf-8"))
             self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "public, max-age=300")
+            ttl = tmdb_cache_ttl(relative_path)
+            self.send_header("Cache-Control", f"public, max-age={ttl}")
+            self._cache_control_set = True
             self.add_tmdb_cors_headers()
             self.end_headers()
             self.wfile.write(payload)
@@ -607,7 +626,8 @@ class PeliskongHandler(SimpleHTTPRequestHandler):
             upstream.close()
 
     def end_headers(self) -> None:
-        self.send_header("Cache-Control", "no-cache")
+        if not getattr(self, "_cache_control_set", False):
+            self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
 

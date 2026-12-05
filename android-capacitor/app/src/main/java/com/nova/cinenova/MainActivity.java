@@ -106,6 +106,7 @@ public class MainActivity extends BridgeActivity {
     private boolean playerFullscreenActive;
     private String configuredApiHost = "";
     private String configuredGatewayHost = "";
+    private String configuredApiKey = "";
     private CinenovaVault vault;
     private volatile StreamExtractor activeExtractor;
     private LiveStreamBridge liveBridge;
@@ -239,11 +240,128 @@ public class MainActivity extends BridgeActivity {
             JSONObject config = new JSONObject(output.toString("UTF-8"));
             configuredApiHost = hostOf(config.optString("apiBaseUrl", ""));
             configuredGatewayHost = hostOf(config.optString("videoGatewayUrl", ""));
+            configuredApiKey = config.optString("videoGatewayApiKey", "").trim();
+            if (configuredApiKey.isEmpty()) configuredApiKey = config.optString("apiKey", "").trim();
         } catch (Exception ignored) {
             configuredApiHost = "";
             configuredGatewayHost = "";
+            configuredApiKey = "";
         }
         if (configuredGatewayHost.isEmpty()) configuredGatewayHost = "vg-core.novapelis.workers.dev";
+    }
+
+    private String gatewayOrigin() {
+        String value = configuredGatewayHost == null ? "" : configuredGatewayHost.trim();
+        if (value.isEmpty()) value = "vg-core.novapelis.workers.dev";
+        if (value.startsWith("http://") || value.startsWith("https://")) {
+            return value.replaceAll("/+$", "");
+        }
+        return "https://" + value.replaceAll("/+$", "");
+    }
+
+    private String gatewayApiKey() {
+        String key = configuredApiKey == null ? "" : configuredApiKey.trim();
+        return key.isEmpty() ? "cinenova-dev-key" : key;
+    }
+
+    /**
+     * Consulta /v1/sources/* antes de abrir el WebView oculto. Devuelve el primer
+     * candidato hls/mp4 (preferentemente LAT) o null para seguir con el fallback.
+     */
+    private StreamInfo resolveGatewayDirectStream(String tmdbId, boolean tv, int season, int episode) {
+        String id = tmdbId == null ? "" : tmdbId.trim();
+        if (id.isEmpty()) return null;
+        String origin = gatewayOrigin();
+        String path = tv
+            ? "/v1/sources/tv/" + id + "/" + Math.max(1, season) + "/" + Math.max(1, episode)
+            : "/v1/sources/movie/" + id;
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(origin + path);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(6000);
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("x-api-key", gatewayApiKey());
+            connection.setInstanceFollowRedirects(true);
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                Log.d("CinenovaGateway", "Sources HTTP " + status + " para " + id);
+                return null;
+            }
+            StringBuilder body = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    body.append(line);
+                    if (body.length() > 2_000_000) break;
+                }
+            }
+            JSONObject root = new JSONObject(body.toString());
+            JSONArray candidates = root.optJSONArray("candidates");
+            if (candidates == null) candidates = root.optJSONArray("sources");
+            if (candidates == null) return null;
+
+            StreamInfo first = null;
+            StreamInfo latino = null;
+            for (int position = 0; position < candidates.length(); position += 1) {
+                JSONObject candidate = candidates.optJSONObject(position);
+                if (candidate == null) continue;
+                String kind = candidate.optString("kind", "").toLowerCase(Locale.ROOT);
+                if (!"hls".equals(kind) && !"mp4".equals(kind)) continue;
+                String raw = candidate.optString("url", "").trim();
+                if (raw.isEmpty()) continue;
+                String absolute;
+                if (raw.startsWith("//")) absolute = "https:" + raw;
+                else if (raw.startsWith("/")) absolute = origin + raw;
+                else if (raw.startsWith("http://") || raw.startsWith("https://")) absolute = raw;
+                else absolute = origin + "/" + raw;
+                if (!absolute.startsWith("http://") && !absolute.startsWith("https://")) continue;
+
+                StreamInfo info = gatewayStreamInfo(absolute, kind, candidate, origin);
+                if (info == null) continue;
+                if (first == null) first = info;
+                if ("LAT".equalsIgnoreCase(candidate.optString("language", ""))) {
+                    latino = info;
+                    break;
+                }
+            }
+            StreamInfo chosen = latino != null ? latino : first;
+            if (chosen != null) {
+                Log.d("CinenovaGateway", "Stream directo " + chosen.streamType + " para " + id);
+            }
+            return chosen;
+        } catch (Exception error) {
+            Log.d("CinenovaGateway", "Sin stream directo para " + id + ": " + error.getMessage());
+            return null;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private StreamInfo gatewayStreamInfo(String url, String kind, JSONObject candidate, String origin) {
+        StreamInfo info = new StreamInfo();
+        info.url = url;
+        info.streamType = "mp4".equals(kind) ? "mp4" : "m3u8";
+        info.userAgent = VAULT_USER_AGENT;
+        String referer = "";
+        String originHeader = "";
+        String cookie = "";
+        JSONObject headers = candidate.optJSONObject("headers");
+        if (headers != null) {
+            referer = headers.optString("Referer", headers.optString("referer", ""));
+            originHeader = headers.optString("Origin", headers.optString("origin", ""));
+            String agent = headers.optString("User-Agent", headers.optString("user-agent", ""));
+            if (!agent.isEmpty()) info.userAgent = agent;
+            cookie = headers.optString("Cookie", headers.optString("cookie", ""));
+        }
+        if (referer.isEmpty()) referer = origin + "/";
+        info.referer = referer;
+        info.origin = originHeader.isEmpty() ? liveOriginOf(referer) : originHeader;
+        info.cookie = cookie;
+        return info;
     }
 
     private String hostOf(String value) {
@@ -533,6 +651,11 @@ public class MainActivity extends BridgeActivity {
             StreamExtractor previous = current;
             if (previous != null) previous.destroyActiveProbe();
             executor.execute(() -> {
+                StreamInfo direct = resolveGatewayDirectStream(numericId, tv, s, e);
+                if (direct != null) {
+                    deliverLive(id, direct);
+                    return;
+                }
                 LiveProbeBridge probeBridge = new LiveProbeBridge(id);
                 StreamExtractor extractor = new StreamExtractor(id, "", "", 14000L, true, probeBridge);
                 probeBridge.extractor = extractor;
@@ -550,24 +673,28 @@ public class MainActivity extends BridgeActivity {
                     notifyFailed(id);
                     return;
                 }
-                String localUrl = server().registerLive(info);
-                if (localUrl.isEmpty()) {
-                    notifyFailed(id);
-                    return;
-                }
-                JSONObject headers = new JSONObject();
-                try {
-                    headers.put("sourceUrl", info.url);
-                    headers.put("referer", info.referer == null ? "" : info.referer);
-                    headers.put("origin", info.origin == null ? "" : info.origin);
-                    headers.put("userAgent", info.userAgent == null ? "" : info.userAgent);
-                } catch (Exception ignored) {}
-                Log.d("CinenovaLive", "Stream en vivo resuelto (" + info.streamType + ") para " + id);
-                notifyJs("window.__onCinenovaLiveStreamResolved&&window.__onCinenovaLiveStreamResolved("
-                    + JSONObject.quote(id) + "," + JSONObject.quote(localUrl) + ","
-                    + JSONObject.quote(info.streamType == null ? "m3u8" : info.streamType) + ","
-                    + JSONObject.quote(headers.toString()) + ")");
+                deliverLive(id, info);
             });
+        }
+
+        private void deliverLive(String id, StreamInfo info) {
+            String localUrl = server().registerLive(info);
+            if (localUrl.isEmpty()) {
+                notifyFailed(id);
+                return;
+            }
+            JSONObject headers = new JSONObject();
+            try {
+                headers.put("sourceUrl", info.url);
+                headers.put("referer", info.referer == null ? "" : info.referer);
+                headers.put("origin", info.origin == null ? "" : info.origin);
+                headers.put("userAgent", info.userAgent == null ? "" : info.userAgent);
+            } catch (Exception ignored) {}
+            Log.d("CinenovaLive", "Stream en vivo resuelto (" + info.streamType + ") para " + id);
+            notifyJs("window.__onCinenovaLiveStreamResolved&&window.__onCinenovaLiveStreamResolved("
+                + JSONObject.quote(id) + "," + JSONObject.quote(localUrl) + ","
+                + JSONObject.quote(info.streamType == null ? "m3u8" : info.streamType) + ","
+                + JSONObject.quote(headers.toString()) + ")");
         }
 
         private void notifyFailed(String id) {
@@ -1953,6 +2080,9 @@ public class MainActivity extends BridgeActivity {
                 final String fallback = fallbackUrl;
                 final String fallback2 = fallbackUrl2;
                 executor.execute(() -> {
+                    StreamInfo direct = resolveGatewayDirectStream(
+                        String.valueOf(tmdbId), "tv".equals(mediaType), season, episode);
+                    if (direct != null && beginDetectedDownload(pending, direct)) return;
                     StreamExtractor extractor = new StreamExtractor(itemId, fallback, fallback2);
                     activeExtractor = extractor;
                     StreamInfo info;

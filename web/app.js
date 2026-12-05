@@ -684,6 +684,7 @@ function staticRow(title, inner, extra = ""){ return inner ? `<section class="bl
 
 /* ===== LISTAS ===== */
 const today = new Date().toISOString().slice(0, 10);
+const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
 const LISTS = {
   "top-peliculas":     {t:"Top películas hoy", type:"movie", path:"/trending/movie/day", top:true},
   "top-series":        {t:"Top series hoy", type:"tv", path:"/trending/tv/day", top:true},
@@ -706,10 +707,10 @@ const LISTS = {
   "doramas-japoneses": {t:"Doramas japoneses", type:"tv", path:"/discover/tv", p:() => ({with_original_language:"ja", without_genres:16, sort_by:"popularity.desc"}), tabs:["doramas","peliculas-coreanas","doramas-chinos","doramas-japoneses"]},
   "argentinas":        {t:"Cine argentino", type:"movie", path:"/discover/movie", p:() => ({with_origin_country:"AR", sort_by:"popularity.desc"})},
   "latinas":           {t:"Series latinoamericanas", type:"tv", path:"/discover/tv", p:() => ({with_origin_country:"AR|MX|CO|CL|BR", sort_by:"popularity.desc"})},
-  "infantiles":        {t:"Películas infantiles", type:"movie", path:"/discover/movie", p:() => ({with_genres:10751, include_adult:false, certification_country:"AR", "certification.lte":"ATP", region:"AR", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:10762, include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16,10751", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"16,10762", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751|16", without_genres:"27,80,53,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762|10751", without_genres:"27,80,53,10752,10763,10764,10767", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16|10751", without_genres:"27,80,53,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"16|10762", without_genres:"27,80,53,10752,10763,10764,10767", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
   "telenovelas":       {t:"Telenovelas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10766, sort_by:"popularity.desc"})},
   "guerra-politica":   {t:"Guerra y política", type:"tv", path:"/discover/tv", p:() => ({with_genres:10768, sort_by:"popularity.desc"})},
   "documentales-series":{t:"Series documentales", type:"tv", path:"/discover/tv", p:() => ({with_genres:99, sort_by:"popularity.desc"})},
@@ -718,7 +719,7 @@ const GENRE_ROWS = [[28,"Acción"],[35,"Comedia"],[27,"Terror"],[10749,"Romance"
 GENRE_ROWS.forEach(([g, n]) => LISTS["genero-" + g] = {t:n, type:"movie", path:"/discover/movie", p:() => ({with_genres:g, sort_by:"popularity.desc", "vote_count.gte":50})});
 
 const HOME_ROWS = [
-  {id:"upcoming", title:"Próximos estrenos", type:"movie", path:"/movie/upcoming", p:() => ({region:REGION}), href:"#/explorar?tipo=pelicula&sort=upcoming"},
+  {id:"upcoming", title:"Futuros estrenos", type:"movie", path:"/discover/movie", p:() => ({"primary_release_date.gte":tomorrow, region:REGION, include_adult:false, sort_by:"primary_release_date.asc"}), href:"#/explorar?tipo=pelicula&sort=upcoming"},
   {id:"popular-movies", title:"Películas más vistas", type:"movie", path:"/movie/popular", href:"#/explorar?tipo=pelicula&sort=popular"},
   {id:"now-playing", title:"Estrenos ya disponibles", type:"movie", path:"/movie/now_playing", p:() => ({region:REGION}), href:"#/explorar?tipo=pelicula&sort=newest"},
   {id:"on-the-air", title:"Nuevos capítulos disponibles", type:"tv", path:"/tv/on_the_air", href:"#/explorar?tipo=serie&sort=on-the-air", episodeFromItem:true},
@@ -787,7 +788,10 @@ async function fillRow(sec){
   if (!L) return;
   try{
     const d = await api(L.path, L.p ? L.p() : {});
-    const items = (d.results || []).filter(x => x.poster_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, L.type))).slice(0, 20);
+    const items = (d.results || [])
+      .filter(x => x.poster_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, L.type)))
+      .filter(x => L.id !== "upcoming" || CINE.isFutureRelease?.(x))
+      .slice(0, 20);
     if (!items.length){ sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>'; return; }
     sc.innerHTML = items.map((it, i) => {
       const episode = L.episodeFromItem ? rowEpisode(it) : null;
@@ -894,14 +898,15 @@ function renderHero(items){
       s.setAttribute("aria-hidden", String(k !== cur));
     });
     const it = items[cur], type = typeOf(it,"movie"), fav = isFav(type, it.id);
+    const future = Boolean(CINE.isFutureRelease?.(it));
     const ov = (it.overview || "").length > 230 ? it.overview.slice(0, 230).trim() + "…" : (it.overview || "");
     $("#hc").innerHTML = `<div class="hcontent" key="${cur}">
-      <div class="hero-meta"><span class="hero-type-pill">${typeName(it)}</span><span class="hero-score">★ ${score(it.vote_average)}</span><span class="hero-year">${year(it)}</span></div>
+      <div class="hero-meta"><span class="hero-type-pill">${typeName(it)}</span>${future ? '<span class="hero-future">FUTURO ESTRENO</span>' : ""}<span class="hero-score">★ ${score(it.vote_average)}</span><span class="hero-year">${year(it)}</span></div>
       <h1>${esc(titleOf(it))}</h1>
       <div class="hgen">${esc(genreNames(it))}</div>
       <p>${esc(ov)}</p>
       <div class="actions">
-        <a class="btn" data-hero-action="watch" href="${detailHref(type,it)}">▶ Ver ahora</a>
+        <a class="btn${future ? " ghost" : ""}" data-hero-action="watch" href="${detailHref(type,it)}">${future ? "Próximamente" : "▶ Ver ahora"}</a>
         <button class="btn ghost" data-hero-action="trailer" data-act="trailer" data-type="${type}" data-id="${it.id}">Tráiler</button>
         <button class="btn ghost ${fav ? "fav-on" : ""}" data-hero-action="favorite" data-act="fav" data-type="${type}" data-id="${it.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
       </div>
@@ -1032,9 +1037,33 @@ function trending(q){
   });
 }
 
+function kidsCatalogPage(){
+  const L = LISTS.infantiles;
+  document.title = "Infantil — CINENOVA";
+  setSeo("Infantil — CINENOVA", "Películas y series aptas para toda la familia, con clasificación familiar verificada.", "/lista/infantiles");
+  const tabs = `<div class="tabs">${L.tabs.map(x => `<a class="chip ${x === "infantiles" ? "on" : ""}" href="#/lista/${x}">${esc(LISTS[x].t)}</a>`).join("")}</div>`;
+  app.innerHTML = `<div class="page catalog-page">
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Infantil"}]) : ""}
+    <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Solo contenido familiar: películas y series con clasificación PG o inferior.</p></div></div>
+    ${tabs}
+    <section class="block kids-block"><div class="rhead"><h2>Películas</h2><span id="kidsMovieCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsMoviesGrid"></div></section>
+    <section class="block kids-block"><div class="rhead"><h2>Series</h2><span id="kidsSeriesCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsSeriesGrid"></div></section>
+  </div>`;
+  const safeFilter = x => x.poster_path && !x.adult && !(x.genre_ids || []).some(g => [27,80,53,10752].includes(g));
+  infiniteGrid($("#kidsMoviesGrid"), "/discover/movie", {
+    with_genres:"10751|16", without_genres:"27,80,53,10752", include_adult:false,
+    certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"
+  }, "movie", safeFilter, null, {countSelector:"#kidsMovieCount", syncPage:false});
+  infiniteGrid($("#kidsSeriesGrid"), "/discover/tv", {
+    with_genres:"10762|10751", without_genres:"27,80,53,10752,10763,10764,10767", include_adult:false,
+    certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"
+  }, "tv", safeFilter, null, {countSelector:"#kidsSeriesCount", syncPage:false});
+}
+
 function listPage(k){
   const L = LISTS[k];
   if (!L) return notFound();
+  if (k === "infantiles") return kidsCatalogPage();
   document.title = L.t + " — CINENOVA";
   setSeo(L.t + " — CINENOVA", `Explora ${L.t} en CINENOVA.`, k === "infantiles" ? "/lista/infantiles" : "/" + k);
   const tabs = L.tabs ? `<div class="tabs">${L.tabs.map(x => `<a class="chip ${x === k ? "on" : ""}" href="#/lista/${x}">${esc(LISTS[x].t)}</a>`).join("")}</div>` : "";
@@ -1148,6 +1177,7 @@ async function detail(type, id, options = {}){
   const canonicalPath = `/${type === "tv" ? "serie" : "pelicula"}/${id}`;
   setSeo(`${title} — CINENOVA`, d.overview || `${title}: ficha, reparto, tráiler y más información.`, canonicalPath, {"@context":"https://schema.org","@type":type === "tv" ? "TVSeries" : "Movie",name:title,description:d.overview || "",image:img(d.poster_path,"w500"),datePublished:d.release_date || d.first_air_date,aggregateRating:d.vote_average ? {"@type":"AggregateRating",ratingValue:d.vote_average,ratingCount:d.vote_count} : undefined});
   const otitle = d.original_title || d.original_name;
+  const futureRelease = Boolean(CINE.isFutureRelease?.(d));
   const cert = getCert(d, type);
   const trailer = pickVideo(d.videos?.results);
   const fav = isFav(type, d.id);
@@ -1206,12 +1236,12 @@ async function detail(type, id, options = {}){
     return slug ? `<a class="chip" href="${catalogHref("tv", {network:slug})}">${esc(n.name)}</a>` : `<span class="chip">${esc(n.name)}</span>`;
   }).join("") : "";
   app.innerHTML = `
-  ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:type === "tv" ? "Series" : "Películas", href:type === "tv" ? "#/series" : "#/peliculas"},{label:title}]) : ""}
+  ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:type === "tv" ? "Series" : "Películas", href:type === "tv" ? "#/series" : "#/peliculas"},{label:title}], {static:isTvMode}) : ""}
   <section class="dhero" style="background-image:url('${img(d.backdrop_path, "w1280")}')">
     <div class="dinner">
       <div class="dposter">${d.poster_path ? `<img src="${img(d.poster_path, "w500")}" alt="">` : `<div class="noimg" style="aspect-ratio:2/3">${esc(title)}</div>`}</div>
       <div class="dinfo">
-        <span class="tag">${typeName(type)} ${year(d)}</span>
+        <div class="detail-badges"><span class="tag">${typeName(type)} ${year(d)}</span>${futureRelease ? '<span class="future-badge">FUTURO ESTRENO</span>' : ""}</div>
         <h1>${esc(title)}</h1>
         ${otitle && otitle !== title ? `<div class="otitle">${esc(otitle)}</div>` : ""}
         <div class="facts">${facts}</div>
@@ -1219,7 +1249,7 @@ async function detail(type, id, options = {}){
         ${d.tagline ? `<p class="tagline">“${esc(d.tagline)}”</p>` : ""}
         <p class="overview">${esc(d.overview || "Sin sinopsis disponible.")}</p>
         <div class="actions">
-          <button class="btn primary" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}">▶ Reproducir</button>
+          ${futureRelease ? '<span class="btn primary future-cta" role="status">Próximamente</span>' : `<button class="btn primary" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}">▶ Reproducir</button>`}
           ${canUseOfflineDownloads() ? offlineDownloadButton({tmdbId:d.id, mediaType:type, title, posterPath:d.poster_path || ""}) : ""}
           <button class="btn ghost ${fav ? "fav-on" : ""}" data-act="fav" data-type="${type}" data-id="${d.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
           ${tvApp ? "" : '<button class="btn ghost" data-act="share">↗ Compartir</button>'}
@@ -1235,7 +1265,7 @@ async function detail(type, id, options = {}){
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-ver" role="tabpanel">
     <h2 class="player-title">Ver ahora: ${esc(title)}</h2>
     ${type === "tv" ? episodeBrowserHTML : ""}
-    <div class="player-frame player-poster-frame" id="player-${d.id}" style="--player-poster:url('${img(d.backdrop_path || d.poster_path, "original")}')"><iframe src="about:blank" title="Reproductor de video" tabindex="0" width="100%" height="100%" frameBorder="0" allowFullScreen allow="autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback" referrerPolicy="origin"></iframe><button type="button" class="player-poster-play" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}" aria-label="Reproducir ${esc(title)}">▶</button></div>
+    ${futureRelease ? '<p class="future-detail-note">Este título todavía no está disponible para reproducir.</p>' : `<div class="player-frame player-poster-frame" id="player-${d.id}" style="--player-poster:url('${img(d.backdrop_path || d.poster_path, "original")}')"><iframe src="about:blank" title="Reproductor de video" tabindex="0" width="100%" height="100%" frameBorder="0" allowFullScreen allow="autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback" referrerPolicy="origin"></iframe><button type="button" class="player-poster-play" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}" aria-label="Reproducir ${esc(title)}">▶</button></div>`}
   </section>`}
   <section class="detail-panel" id="panel-reparto" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "reparto" ? "" : "hidden"}>${staticRow("Reparto", cast)}${tvApp && crewBits.length ? `<section class="block"><h2>${type === "movie" ? "Dirección y guion" : "Creación"}</h2><div class="crew">${crewBits.join("")}</div></section>` : ""}</section>
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-detalles" role="tabpanel" hidden>
@@ -1335,7 +1365,7 @@ async function episodeView(id, season, episode, slug){
   const navLink = (target, label, cls) => target ? `<a class="btn ghost episode-nav ${cls}" href="${episodeHref(id, seriesSlug, target.season, target.episode)}">${label}</a>` : "";
   const download = canUseOfflineDownloads() ? offlineDownloadButton({tmdbId:id, mediaType:"tv", season, episode, title:`${title} · T${season} E${episode} ${ep.name || ""}`.trim(), posterPath:d.poster_path || ""}) : "";
   app.innerHTML = `<article class="page episode-view">
-    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Series", href:"#/series"},{label:title, href:detailHref("tv", d)},{label:numberLabel}]) : ""}
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Series", href:"#/series"},{label:title, href:detailHref("tv", d)},{label:numberLabel}], {static:isTvMode}) : ""}
     <div class="episode-view-grid">
       <div class="episode-view-media">${still ? `<img src="${img(still, "w1280")}" alt="${esc(ep.name || numberLabel)}">` : '<div class="episode-thumb-fallback"></div>'}</div>
       <div class="episode-view-info">
@@ -1716,7 +1746,7 @@ function installSameOriginPlayerBridge(doc, win){
     lastBackPressAt = 0;
     send("cinenova-player-activity");
     const video = doc.querySelector("video");
-    if (["Enter"," ","MediaPlayPause"].includes(e.key)){
+    if (["Enter"," ","Space","MediaPlayPause"].includes(e.key)){
       e.preventDefault(); e.stopImmediatePropagation();
       if (video){ if (video.paused) video.play?.().catch?.(() => {}); else video.pause(); }
       else { const target=doc.activeElement; if (target && target!==doc.body) target.click?.(); }
@@ -1754,10 +1784,10 @@ function installSameOriginPlayerBridge(doc, win){
 }
 function handleFullscreenPlayerKey(key, player, event){
   if (!player || player.classList.contains("offline-player-overlay")) return false;
-  if (!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","MediaPlayPause"].includes(key)) return false;
+  if (!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","Space","MediaPlayPause"].includes(key)) return false;
   const frame = $("iframe", player);
   event?.preventDefault(); event?.stopImmediatePropagation();
-  if (key === " "){ frame?.contentWindow?.postMessage({type:"cinenova-player-key",key:" "}, "*"); return true; }
+  if (key === " " || key === "Space"){ frame?.contentWindow?.postMessage({type:"cinenova-player-key",key:" "}, "*"); return true; }
   frame?.contentWindow?.postMessage({type:"cinenova-player-key", key}, "*");
   return true;
 }
@@ -1784,7 +1814,7 @@ window.cinenovaForwardPlayerKey = key => {
   const gatewayFrame = player?.dataset.gatewayPlayer === "1" ? $("iframe", player) : null;
   if (["Escape","Backspace","BrowserBack"].includes(key) && player){ exitPlayerFullscreen(); return true; }
   if (!["Escape","Backspace","BrowserBack"].includes(key)) lastPlayerBackTime = 0;
-  const keyForEmbed = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","MediaPlayPause"].includes(key) ? key : undefined;
+  const keyForEmbed = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","Space","MediaPlayPause"].includes(key) ? key : undefined;
   if (gatewayFrame && keyForEmbed){
     try { gatewayFrame.contentWindow?.postMessage({type:"cinenova-player-key", key:keyForEmbed}, "*"); } catch(e){ return false; }
     return true;
@@ -2095,7 +2125,7 @@ window.addEventListener("keydown", e => {
     e.preventDefault(); e.stopImmediatePropagation(); exitPlayerFullscreen(); return;
   }
   if (fullscreenPlayer?.dataset.gatewayPlayer === "1"){
-    const gatewayKey = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","MediaPlayPause"].includes(e.key) ? e.key : undefined;
+    const gatewayKey = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","Space","MediaPlayPause"].includes(e.key) ? e.key : undefined;
     if (gatewayKey){
       e.preventDefault(); e.stopImmediatePropagation();
       $("iframe", fullscreenPlayer)?.contentWindow?.postMessage({type:"cinenova-player-key", key:gatewayKey}, "*");
@@ -2104,7 +2134,7 @@ window.addEventListener("keydown", e => {
   }
   if (!["Escape","Backspace","BrowserBack"].includes(e.key)) lastPlayerBackTime = 0;
   if ($(".player-frame.player-fullscreen")) {
-    const keyForEmbed = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","MediaPlayPause"].includes(e.key) ? e.key : undefined;
+    const keyForEmbed = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","Space","MediaPlayPause"].includes(e.key) ? e.key : undefined;
     showPlayerHud(keyForEmbed);
   }
   if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key) && isNativeApp()) activateNativeTvMode();
@@ -2137,13 +2167,19 @@ window.addEventListener("keydown", e => {
     const first = $("#grid .card"); if (first){ e.preventDefault(); first.focus({preventScroll:true}); first.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"}); return; }
   }
   if (isTvMode && e.target.matches("#playSeason")){
-    if (e.key === "ArrowLeft"){ e.preventDefault(); focusTvSidebar(); return; }
-    if (e.key === "ArrowUp"){ e.preventDefault(); $("[data-act='play-detail']")?.focus({preventScroll:true}); return; }
-    if (e.key === "ArrowRight" || e.key === "ArrowDown"){
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight"){
       e.preventDefault();
-      const episode = $(".episode-card"), tab = $(".detail-tabs .detail-tab");
-      if (episode){ episode.focus({preventScroll:true}); episode.scrollIntoView({block:"nearest",inline:"nearest"}); }
-      else tab?.focus({preventScroll:true});
+      e.target.selectedIndex = Math.max(0, Math.min(e.target.options.length - 1, e.target.selectedIndex + (e.key === "ArrowLeft" ? -1 : 1)));
+      e.target.dispatchEvent(new Event("change", {bubbles:true}));
+      return;
+    }
+    if (e.key === "ArrowUp"){ e.preventDefault(); ($("[data-act='play-detail']") || $(".dinfo .actions button:not(:disabled)"))?.focus({preventScroll:true}); return; }
+    if (e.key === "ArrowDown"){
+      e.preventDefault();
+      const episode = $(".episode-list .episode-card, .episode-grid .episode-card"), tab = $(".detail-tabs .detail-tab");
+      const target = episode?.querySelector(".episode-link, button:not(:disabled), [tabindex='0']") || episode || tab;
+      target?.focus({preventScroll:true});
+      target?.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"});
       return;
     }
   }
@@ -2238,18 +2274,30 @@ window.addEventListener("keydown", e => {
   if (heroActions && e.key === "ArrowUp"){
     e.preventDefault(); window.scrollTo({top:0,behavior:"smooth"}); return;
   }
-  const episodeRail = current.closest(".episode-list");
-  if (episodeRail && current.matches(".episode-card")){
+  const episodeCard = current.closest(".episode-card");
+  const episodeRail = current.closest(".episode-list, .episode-grid");
+  if (episodeCard && episodeRail){
     const cards = $$(".episode-card", episodeRail).filter(el => !el.hidden && el.getClientRects().length);
-    const index = cards.indexOf(current), columns = Math.max(1, getComputedStyle(episodeRail).gridTemplateColumns.split(" ").filter(Boolean).length);
+    const index = cards.indexOf(episodeCard), columns = Math.max(1, getComputedStyle(episodeRail).gridTemplateColumns.split(" ").filter(Boolean).length);
     const delta = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" ? -columns : e.key === "ArrowDown" ? columns : 0;
+    const focusCard = card => {
+      const target = card?.querySelector(".episode-link, button:not(:disabled), [tabindex='0']") || card;
+      target?.focus({preventScroll:true});
+      target?.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"});
+    };
     if (index >= 0 && delta){
       e.preventDefault();
-      if (e.key === "ArrowUp" && index < columns) { $("#playSeason")?.focus({preventScroll:true}); return; }
+      if (e.key === "ArrowUp" && index < columns) {
+        const season = $("#playSeason");
+        const action = $(".dinfo .actions [data-act='play-detail'], .dinfo .actions button:not(:disabled)");
+        (season || action)?.focus({preventScroll:true});
+        (season || action)?.scrollIntoView({block:"center",behavior:"smooth"});
+        return;
+      }
       if (e.key === "ArrowDown" && index + columns >= cards.length) { $(".detail-tabs .detail-tab")?.focus({preventScroll:true}); return; }
       if (e.key === "ArrowLeft" && index % columns === 0) { focusTvSidebar(); return; }
       const next = cards[index + delta];
-      if (next){ next.focus({preventScroll:true}); next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"smooth"}); }
+      if (next) focusCard(next);
       return;
     }
   }
@@ -2280,7 +2328,16 @@ window.addEventListener("keydown", e => {
     }
   }
   if (e.key === "ArrowDown" && current.closest(".dinfo .actions")){
-    const episode = $(".episode-card"); if (episode){ e.preventDefault(); episode.focus({preventScroll:true}); episode.scrollIntoView({block:"center",inline:"nearest"}); return; }
+    const season = $("#playSeason");
+    const episode = $(".episode-list .episode-card, .episode-grid .episode-card");
+    const target = season || episode;
+    if (target){
+      e.preventDefault();
+      const focusTarget = season || episode.querySelector(".episode-link, button:not(:disabled), [tabindex='0']") || episode;
+      focusTarget.focus({preventScroll:true});
+      focusTarget.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"});
+      return;
+    }
   }
   const scroller = current.closest(".scroller");
   if (current.matches(".card") && scroller && (e.key === "ArrowLeft" || e.key === "ArrowRight")){

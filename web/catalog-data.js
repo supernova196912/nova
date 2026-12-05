@@ -89,6 +89,12 @@
   function typeOf(item, fallback){ return item?.media_type === "tv" || item?.media_type === "movie" ? item.media_type : (fallback || "movie"); }
   function titleOf(item){ return item?.title || item?.name || ""; }
   function yearOf(item){ return String(item?.release_date || item?.first_air_date || "").slice(0, 4); }
+  function isFutureRelease(item){
+    const raw = item?.release_date || item?.first_air_date;
+    if (!raw) return false;
+    const time = new Date(raw + "T23:59:59").getTime();
+    return Number.isFinite(time) && time > Date.now();
+  }
   function scoreOf(value){ return Number(value) > 0 ? Number(value).toFixed(1) : "N/A"; }
   function image(path, size){ return path ? "https://image.tmdb.org/t/p/" + size + path : ""; }
   function mediaHref(type, itemOrId, slugSource){
@@ -104,6 +110,6 @@
   }
 
   window.CineNovaData = {
-    ttlForPath, fetchJSON, clear, slugify, numericId, typeOf, titleOf, yearOf, scoreOf, image, mediaHref, episodeHref
+    ttlForPath, fetchJSON, clear, slugify, numericId, typeOf, titleOf, yearOf, isFutureRelease, scoreOf, image, mediaHref, episodeHref
   };
 })();

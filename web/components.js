@@ -18,14 +18,17 @@
     const type = D.typeOf(item, fallbackType);
     const title = D.titleOf(item);
     const rank = Number(options.rank) || 0;
+    const future = D.isFutureRelease?.(item) || false;
     const episode = options.episode && Number(options.episode.episode) > 0 ? options.episode : null;
     const href = episode
       ? D.episodeHref(item.id, title, episode.season, episode.episode)
       : D.mediaHref(type, item);
     const classes = ["card", "media-card"];
     if (rank) classes.push("ranking");
+    if (future) classes.push("future-release");
     if (options.extended) classes.push("media-card-extended");
     const badges = [];
+    if (future) badges.push('<span class="mc-badge mc-future">FUTURO ESTRENO</span>');
     if (type === "tv") badges.push('<span class="mc-badge mc-type">Serie</span>');
     if (isNew(item)) badges.push('<span class="mc-badge mc-new">Nuevo</span>');
     if (episode) badges.push(`<span class="mc-badge mc-episode">Nuevo ep. · T${Number(episode.season)} · E${Number(episode.episode)}</span>`);
@@ -79,10 +82,14 @@
     return sections;
   }
 
-  function breadcrumbs(items){
-    return `<nav class="breadcrumbs" aria-label="Ruta de navegación">${items.map((item, index) => {
+  function breadcrumbs(items, options = {}){
+    const isStatic = options.static === true;
+    return `<nav class="breadcrumbs${isStatic ? " static" : ""}" aria-label="Ruta de navegación">${items.map((item, index) => {
       const last = index === items.length - 1;
-      return last ? `<span aria-current="page">${esc(item.label)}</span>` : `<a href="${esc(item.href)}">${esc(item.label)}</a><span class="crumb-sep" aria-hidden="true">›</span>`;
+      if (last) return `<span aria-current="page">${esc(item.label)}</span>`;
+      return isStatic
+        ? `<span>${esc(item.label)}</span><span class="crumb-sep" aria-hidden="true">›</span>`
+        : `<a href="${esc(item.href)}">${esc(item.label)}</a><span class="crumb-sep" aria-hidden="true">›</span>`;
     }).join("")}</nav>`;
   }
 

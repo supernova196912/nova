@@ -556,10 +556,12 @@ public class MainActivity extends BridgeActivity {
     /** Recibe del WebView oculto los streams detectados por JS durante la extracción en vivo. */
     private final class LiveProbeBridge {
         private final String itemId;
+        private final String pageUrl;
         volatile StreamExtractor extractor;
 
-        LiveProbeBridge(String itemId) {
+        LiveProbeBridge(String itemId, String pageUrl) {
             this.itemId = itemId;
+            this.pageUrl = pageUrl == null ? "" : pageUrl;
         }
 
         @JavascriptInterface
@@ -593,10 +595,21 @@ public class MainActivity extends BridgeActivity {
             String page = baseUrl == null ? "" : baseUrl.trim();
             String lowerPage = page.toLowerCase(Locale.ROOT);
             if (!lowerPage.startsWith("http://") && !lowerPage.startsWith("https://")) return;
+            Uri pageUri = Uri.parse(page);
+            String pageHost = pageUri.getHost() == null ? "" : pageUri.getHost().toLowerCase(Locale.ROOT);
+            String pagePath = pageUri.getPath() == null ? "" : pageUri.getPath().toLowerCase(Locale.ROOT);
+            if (isAdHost(pageHost)) return;
+            // Si el manifiesto vino de un Blob, el JS reporta la página del embed como base:
+            // solo aceptamos URLs que realmente parezcan un manifiesto HLS reproducible.
+            boolean manifestUrl = pagePath.endsWith(".m3u8") || pagePath.endsWith(".m3u")
+                || pagePath.contains("/master") || pagePath.contains("/manifest")
+                || pagePath.contains("/playlist") || pagePath.contains("index-")
+                || pagePath.endsWith(".txt");
+            if (!manifestUrl) return;
             StreamInfo info = new StreamInfo();
             info.url = page;
-            info.referer = page;
-            info.origin = liveOriginOf(page);
+            info.referer = pageUrl.isEmpty() ? page : pageUrl;
+            info.origin = liveOriginOf(info.referer);
             String agent = userAgent == null ? "" : userAgent.trim();
             info.userAgent = agent.isEmpty() ? VAULT_USER_AGENT : agent;
             info.streamType = "m3u8";
@@ -618,20 +631,13 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * Reproducción en vivo sin iframes de terceros: reutiliza el extractor oculto de descargas
-     * (silenciado, con bloqueo de ad-networks) y entrega al WebView un stream limpio vía proxy local.
+     * (silenciado, con bloqueo de ad-networks), carga unlimplay.com directo y entrega al WebView
+     * principal la URL real del manifiesto para montarla en el player nativo del gateway.
      */
     private final class LiveStreamBridge {
         private final ExecutorService executor = Executors.newSingleThreadExecutor();
         private volatile StreamExtractor current;
-        private LocalVaultServer server;
-
-        private synchronized LocalVaultServer server() {
-            if (server == null || !server.isRunning()) {
-                server = new LocalVaultServer(new File(getFilesDir(), "vault"), null, null);
-                server.start();
-            }
-            return server;
-        }
+        private volatile String currentItemId = "";
 
         @JavascriptInterface
         public void extractLiveStream(String itemId, String tmdbId, String mediaType, int season, int episode) {
@@ -644,19 +650,15 @@ public class MainActivity extends BridgeActivity {
             final boolean tv = "tv".equals(mediaType);
             final int s = Math.max(1, season);
             final int e = Math.max(1, episode);
-            String gatewayHost = configuredGatewayHost.isEmpty() ? "vg-core.novapelis.workers.dev" : configuredGatewayHost;
-            final String embedUrl = "https://" + gatewayHost + (tv
-                ? "/p/unlimplay/f/embed/tv/" + numericId + "/" + s + "/" + e
-                : "/p/unlimplay/f/embed/movie/" + numericId);
+            final String embedUrl = "https://unlimplay.com" + (tv
+                ? "/f/embed/tv/" + numericId + "/" + s + "/" + e
+                : "/f/embed/movie/" + numericId);
             StreamExtractor previous = current;
             if (previous != null) previous.destroyActiveProbe();
+            currentItemId = id;
             executor.execute(() -> {
-                StreamInfo direct = resolveGatewayDirectStream(numericId, tv, s, e);
-                if (direct != null) {
-                    deliverLive(id, direct);
-                    return;
-                }
-                LiveProbeBridge probeBridge = new LiveProbeBridge(id);
+                if (!id.equals(currentItemId)) return;
+                LiveProbeBridge probeBridge = new LiveProbeBridge(id, embedUrl);
                 StreamExtractor extractor = new StreamExtractor(id, "", "", 14000L, true, probeBridge);
                 probeBridge.extractor = extractor;
                 current = extractor;
@@ -668,6 +670,7 @@ public class MainActivity extends BridgeActivity {
                 } finally {
                     if (current == extractor) current = null;
                 }
+                if (!id.equals(currentItemId)) return;
                 if (info == null || info.url == null || info.url.isEmpty()) {
                     Log.d("CinenovaLive", "Sin stream directo en 14 s para " + id);
                     notifyFailed(id);
@@ -677,24 +680,29 @@ public class MainActivity extends BridgeActivity {
             });
         }
 
+        @JavascriptInterface
+        public void cancelLiveExtract(String itemId) {
+            String id = itemId == null ? "" : itemId.trim();
+            if (!id.isEmpty() && !id.equals(currentItemId)) return;
+            currentItemId = "";
+            StreamExtractor active = current;
+            current = null;
+            if (active != null) active.destroyActiveProbe();
+        }
+
         private void deliverLive(String id, StreamInfo info) {
-            String localUrl = server().registerLive(info);
-            if (localUrl.isEmpty()) {
+            String streamUrl = info.url == null ? "" : info.url.trim();
+            if (streamUrl.isEmpty()) {
                 notifyFailed(id);
                 return;
             }
-            JSONObject headers = new JSONObject();
-            try {
-                headers.put("sourceUrl", info.url);
-                headers.put("referer", info.referer == null ? "" : info.referer);
-                headers.put("origin", info.origin == null ? "" : info.origin);
-                headers.put("userAgent", info.userAgent == null ? "" : info.userAgent);
-            } catch (Exception ignored) {}
+            String referer = info.referer == null || info.referer.isEmpty()
+                ? "https://unlimplay.com/" : info.referer;
             Log.d("CinenovaLive", "Stream en vivo resuelto (" + info.streamType + ") para " + id);
             notifyJs("window.__onCinenovaLiveStreamResolved&&window.__onCinenovaLiveStreamResolved("
-                + JSONObject.quote(id) + "," + JSONObject.quote(localUrl) + ","
+                + JSONObject.quote(id) + "," + JSONObject.quote(streamUrl) + ","
                 + JSONObject.quote(info.streamType == null ? "m3u8" : info.streamType) + ","
-                + JSONObject.quote(headers.toString()) + ")");
+                + JSONObject.quote(referer) + ")");
         }
 
         private void notifyFailed(String id) {
@@ -711,10 +719,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         void shutdown() {
+            currentItemId = "";
             StreamExtractor active = current;
+            current = null;
             if (active != null) active.destroyActiveProbe();
             executor.shutdownNow();
-            if (server != null) server.stop();
         }
     }
 
@@ -1071,8 +1080,16 @@ public class MainActivity extends BridgeActivity {
                     settings.setUserAgentString(VAULT_USER_AGENT);
                     settings.setSupportMultipleWindows(false);
                     settings.setJavaScriptCanOpenWindowsAutomatically(false);
+                    // El WebView oculto tampoco debe enviar "X-Requested-With" a unlimplay.com.
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                        try {
+                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(
+                                settings, Collections.<String>emptySet());
+                        } catch (Exception ignored) {}
+                    }
                     CookieManager.getInstance().setAcceptThirdPartyCookies(probe, true);
                     probe.setVisibility(View.INVISIBLE);
+                    probe.setAlpha(0f);
                     ViewGroup root = findViewById(android.R.id.content);
                     root.addView(probe, new FrameLayout.LayoutParams(1, 1));
                     probe.postDelayed(() -> {
@@ -2214,6 +2231,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void extractLiveStream(String itemId, String tmdbId, String mediaType, int season, int episode) {
             if (liveBridge != null) liveBridge.extractLiveStream(itemId, tmdbId, mediaType, season, episode);
+        }
+
+        @JavascriptInterface
+        public void cancelLiveExtract(String itemId) {
+            if (liveBridge != null) liveBridge.cancelLiveExtract(itemId);
         }
 
         @JavascriptInterface

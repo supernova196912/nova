@@ -1421,19 +1421,22 @@ function playerDisplayTitle(context, season, episode){
   const episodeTitle = subtitle.startsWith(prefix) ? subtitle.slice(prefix.length).trim() : "";
   return episodeTitle ? `${base} — ${episodeTitle}` : base;
 }
-/* ---- Reproducción en vivo limpia (app nativa): extractor oculto + <video>/Hls.js, sin iframes de terceros ---- */
-let skipLivePlaybackOnce = false;
+/* ---- Reproducción en vivo limpia (app nativa): extractor oculto + reproductor nativo del gateway ---- */
 const liveStreamWaiters = new Map();
 function liveStreamBridge(){
   try { const v = window.CinenovaVault; if (v && typeof v.extractLiveStream === "function") return v; } catch(e) {}
   try { const l = window.CinenovaLive; if (l && typeof l.extractLiveStream === "function") return l; } catch(e) {}
   return null;
 }
-window.__onCinenovaLiveStreamResolved = (itemId, streamUrl, streamType, headersJson) => {
+function cancelLiveExtract(itemId){
+  const id = String(itemId || ""); if (!id) return;
+  try { window.CinenovaVault?.cancelLiveExtract?.(id); } catch(e) {}
+  try { window.CinenovaLive?.cancelLiveExtract?.(id); } catch(e) {}
+}
+window.__onCinenovaLiveStreamResolved = (itemId, streamUrl, streamType, refererUrl) => {
   const done = liveStreamWaiters.get(String(itemId)); if (!done) return;
   liveStreamWaiters.delete(String(itemId));
-  let headers = {}; try { headers = JSON.parse(headersJson || "{}"); } catch(e) {}
-  done({ ok: Boolean(streamUrl), url: String(streamUrl || ""), type: String(streamType || "m3u8"), headers });
+  done({ ok: Boolean(streamUrl), url: String(streamUrl || ""), type: String(streamType || "m3u8"), referer: String(refererUrl || "https://unlimplay.com/") });
 };
 window.__onCinenovaLiveStreamFailed = itemId => {
   const done = liveStreamWaiters.get(String(itemId)); if (!done) return;
@@ -1441,102 +1444,88 @@ window.__onCinenovaLiveStreamFailed = itemId => {
 };
 function requestLiveStream(type, tmdbId, season, episode){
   const bridge = liveStreamBridge();
-  if (!bridge || !tmdbId) return Promise.resolve({ ok: false });
+  if (!bridge || !tmdbId) return null;
   const itemId = `live_${tmdbId}_${Date.now().toString(36)}`;
-  return new Promise(resolve => {
-    const timer = setTimeout(() => { if (liveStreamWaiters.delete(itemId)) resolve({ ok: false }); }, 20000);
+  const promise = new Promise(resolve => {
+    const timer = setTimeout(() => { if (liveStreamWaiters.delete(itemId)) resolve({ ok: false }); }, 17000);
     liveStreamWaiters.set(itemId, result => { clearTimeout(timer); resolve(result); });
     try { bridge.extractLiveStream(itemId, String(tmdbId), type === "tv" ? "tv" : "movie", Number(season) || 1, Number(episode) || 1); }
     catch(e){ liveStreamWaiters.delete(itemId); clearTimeout(timer); resolve({ ok: false }); }
   });
+  return { itemId, promise };
 }
-function createLiveOverlay(title){
+function abortLiveRequest(itemId){
+  const waiter = liveStreamWaiters.get(String(itemId)); if (!waiter) return;
+  liveStreamWaiters.delete(String(itemId)); waiter({ ok: false });
+}
+function createLiveLoadingOverlay(title){
   $(".app-player-overlay")?.remove();
   const player = document.createElement("div");
-  player.className = "player-frame player-fullscreen app-player-overlay offline-player-overlay live-player-overlay";
+  player.className = "player-frame player-fullscreen app-player-overlay live-player-overlay";
   player.dataset.title = String(title || "");
-  const hud = document.createElement("div"); hud.className = "player-hud visible";
-  const exit = document.createElement("button");
-  exit.type = "button"; exit.className = "player-exit-btn"; exit.textContent = "← Salir";
-  exit.setAttribute("aria-label", "Salir del reproductor");
-  exit.addEventListener("click", exitPlayerFullscreen);
-  hud.append(exit); player.append(hud); document.body.append(player);
-  window.CinenovaTvRemote?.setPlayerFullscreen(true);
-  return player;
-}
-function mountLivePlayer(player, result, onFail){
-  const video = document.createElement("video");
-  video.controls = true; video.autoplay = true; video.playsInline = true; video.tabIndex = 0;
-  video.setAttribute("playsinline", ""); video.preload = "auto";
-  player.prepend(video);
-  let hls = null, started = false, failed = false;
-  const watchdog = setTimeout(() => { if (!started) fail(); }, 25000);
-  const cleanup = () => { clearTimeout(watchdog); try { hls?.destroy(); } catch(e) {} hls = null; };
-  function fail(){
-    if (failed || started) return;
-    failed = true; cleanup(); player.remove(); onFail();
-  }
-  video.addEventListener("playing", () => { started = true; clearTimeout(watchdog); }, { once: true });
-  video.addEventListener("error", () => { if (!hls) fail(); });
-  const Hls = window.Hls;
-  if (result.type !== "mp4" && Hls && Hls.isSupported && Hls.isSupported()){
-    hls = new Hls({
-      maxBufferLength: 300, maxMaxBufferLength: 600, maxBufferSize: 120 * 1024 * 1024,
-      backBufferLength: 30, fragLoadingMaxRetry: 6, manifestLoadingMaxRetry: 4, levelLoadingMaxRetry: 4
-    });
-    hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (!data || !data.fatal) return;
-      if (!started) return fail();
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-      else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-    });
-    hls.on(Hls.Events.MANIFEST_PARSED, () => { try { video.play()?.catch?.(() => {}); } catch(e) {} });
-    hls.loadSource(result.url);
-    hls.attachMedia(video);
-  } else {
-    video.src = result.url;
-    try { video.play()?.catch?.(() => {}); } catch(e) {}
-  }
-  // D-Pad TV: OK/Play-Pausa alterna, ←/→ salta 10 s cuando el video tiene el foco.
-  video.addEventListener("keydown", event => {
-    const key = event.key;
-    if (key === "Enter" || key === "MediaPlayPause" || key === " "){
-      event.preventDefault(); event.stopPropagation();
-      if (video.paused) video.play()?.catch?.(() => {}); else video.pause();
-    } else if (key === "ArrowLeft" || key === "ArrowRight"){
-      event.preventDefault(); event.stopPropagation();
-      try { video.currentTime = Math.max(0, video.currentTime + (key === "ArrowRight" ? 10 : -10)); } catch(e) {}
-      showPlayerHud();
-    }
-  });
-  new MutationObserver((_records, observer) => {
-    if (!player.isConnected){ cleanup(); observer.disconnect(); }
-  }).observe(document.body, { childList: true });
-  requestAnimationFrame(() => video.focus({ preventScroll: true }));
-}
-async function startLivePlayback(id, type, season, episode, metadata, title){
-  const fallback = () => { skipLivePlaybackOnce = true; startDetailPlayback(id, type, season, episode, metadata); };
-  const mediaType = type === "tv" ? "tv" : "movie";
-  const extraction = requestLiveStream(mediaType, id, season, episode);
-  const player = createLiveOverlay(title);
+  player.tabIndex = -1;
+  player.style.background = "#000";
   const loader = document.createElement("div");
   loader.className = "player-loader"; loader.setAttribute("aria-live", "polite");
-  loader.innerHTML = '<div class="spinner"></div><span>Cargando reproductor…</span>';
-  player.append(loader);
-  const result = await extraction;
-  loader.remove();
-  if (!player.isConnected) return; // el usuario salió mientras se resolvía
-  if (!result.ok || !result.url){ player.remove(); return fallback(); }
-  mountLivePlayer(player, result, fallback);
+  loader.innerHTML = '<div class="spinner"></div><span>Cargando película...</span>';
+  player.append(loader); document.body.append(player);
+  window.CinenovaTvRemote?.setPlayerFullscreen(true);
+  requestAnimationFrame(() => player.focus({preventScroll:true}));
+  return player;
+}
+async function startLivePlayback(id, type, season, episode, metadata, title, trigger){
+  const request = requestLiveStream(type === "tv" ? "tv" : "movie", id, season, episode);
+  if (!request) return startDetailPlayback(id, type, season, episode, metadata, { skipLive: true, trigger });
+  let settled = false;
+  const player = createLiveLoadingOverlay(title);
+  const cleanup = () => {
+    document.removeEventListener("keydown", onKey, true);
+    player.remove();
+    if (window.__cinenovaCancelLiveLoading === cancel) window.__cinenovaCancelLiveLoading = null;
+  };
+  const finish = () => { if (settled) return false; settled = true; cleanup(); return true; };
+  const cancel = () => {
+    if (!finish()) return;
+    abortLiveRequest(request.itemId);
+    cancelLiveExtract(request.itemId);
+    window.CinenovaTvRemote?.setPlayerFullscreen(false);
+  };
+  window.__cinenovaCancelLiveLoading = cancel;
+  const onKey = event => {
+    if (!["Escape","Backspace","BrowserBack"].includes(event.key)) return;
+    event.preventDefault(); event.stopImmediatePropagation();
+    cancel();
+  };
+  document.addEventListener("keydown", onKey, true);
+  new MutationObserver((_records, observer) => {
+    if (player.isConnected) return;
+    observer.disconnect();
+    if (!settled){ settled = true; abortLiveRequest(request.itemId); cancelLiveExtract(request.itemId); }
+    cleanup();
+  }).observe(document.body, { childList: true });
+  const result = await request.promise;
+  if (settled) return;
+  settled = true;
+  cleanup();
+  if (!result.ok || !result.url) return startDetailPlayback(id, type, season, episode, metadata, { skipLive: true, trigger });
+  startDetailPlayback(id, type, season, episode, metadata, {
+    trigger,
+    direct: { url: result.url, type: result.type, referer: result.referer }
+  });
 }
 
-function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}){
+function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, options = {}){
   const numericId = String(id).match(/^\d+/)?.[0] || "";
   if (!numericId) return toast("No se pudo identificar este título.");
   id = numericId;
-  lastPlaybackTrigger = document.activeElement;
+  const trigger = options.trigger || document.activeElement;
+  lastPlaybackTrigger = trigger;
+  const nextContext = makePlayerContext(type, season, episode, metadata);
+  if (!options.direct && !options.skipLive && isNativeApp() && liveStreamBridge()){
+    return startLivePlayback(id, type, season, episode, metadata, playerDisplayTitle(nextContext, season, episode), trigger);
+  }
   if(currentDetailContext) currentDetailContext.id=id;
-  currentPlayerContext=makePlayerContext(type,season,episode,metadata);
+  currentPlayerContext=nextContext;
   const continueTitle = currentDetailContext?.title || currentPlayerContext?.title || "";
   recordContinue({id, type, title:continueTitle, poster_path:currentDetailContext?.posterPath || "", vote_average:0, season:type === "tv" ? Number(season) || 1 : 0, episode:type === "tv" ? Number(episode) || 1 : 0});
   if (type === "tv") markWatched(id, season, episode);
@@ -1551,6 +1540,11 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}){
   if (gatewayOverlay){
     playerURL.searchParams.set("title", displayTitle);
     playerURL.searchParams.set(isTvMode ? "cn_tv" : "cn_app", "1");
+    if (options.direct?.url){
+      playerURL.searchParams.set("directStream", options.direct.url);
+      playerURL.searchParams.set("streamType", options.direct.type || "m3u8");
+      playerURL.searchParams.set("streamReferer", options.direct.referer || "https://unlimplay.com/");
+    }
   }
   document.body.classList.toggle("gateway-player-active", gatewayOverlay);
   const src = playerURL.href;
@@ -2075,6 +2069,7 @@ function handlePlayerBack(){
   return true;
 }
 function handleAppBack(){
+  if (typeof window.__cinenovaCancelLiveLoading === "function"){ window.__cinenovaCancelLiveLoading(); return true; }
   const now = Date.now();
   if (!$("#modal").classList.contains("hidden")){ closeModal(); return true; }
   if (document.fullscreenElement || $(".player-frame.player-fullscreen")) return handlePlayerBack();

@@ -93,8 +93,16 @@ public class MainActivity extends BridgeActivity {
     ));
     /** Nunca se bloquean: Turnstile y hosts de reproductores de video. */
     private static final String[] PROTECTED_HOST_MARKERS = {
-        "challenges.cloudflare.com", "xmovie", "streamwish", "vidhide", "filemoon"
+        "challenges.cloudflare.com", "xmovie", "streamwish", "vidhide", "filemoon",
+        "bysedikamoum.com"
     };
+    /** Filemoon firma sus segmentos con la IP del cliente: se extrae en el WebView del teléfono. */
+    private static final String[] FILEMOON_HOST_MARKERS = {
+        "filemoon", "bysedikamoum.com"
+    };
+    /** Orígenes propios (Capacitor) que sí pueden recibir X-Requested-With: com.nova.cinenova. */
+    private static final Set<String> APP_LOCAL_ORIGINS = Collections.unmodifiableSet(
+        new HashSet<>(Arrays.asList("https://localhost", "http://localhost", "capacitor://localhost")));
 
     private View fullscreenView;
     private BridgeWebChromeClient fullscreenChromeClient;
@@ -135,10 +143,10 @@ public class MainActivity extends BridgeActivity {
             || Build.MODEL.contains("Android SDK");
         webView.setLayerType(emulator ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_HARDWARE, null);
         // Evita enviar "X-Requested-With: com.nova.cinenova" a embeds externos
-        // (*.workers.dev, unlimplay.com, tukiplay.com): lista vacía = no se envía a ningún origen.
+        // (*.workers.dev, unlimplay.com, tukiplay.com, filemoon.*): solo al origen propio.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
             try {
-                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, Collections.<String>emptySet());
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, APP_LOCAL_ORIGINS);
             } catch (Exception error) {
                 Log.w("Cinenova", "No se pudo restringir X-Requested-With", error);
             }
@@ -226,6 +234,7 @@ public class MainActivity extends BridgeActivity {
         return "capacitor".equals(scheme)
             || "localhost".equals(host)
             || isUnlimPlay(host)
+            || isFilemoonHost(host)
             || isVideoGatewayHost(host)
             || (!configuredApiHost.isEmpty() && configuredApiHost.equals(host))
             || isMediaResource(uri);
@@ -264,13 +273,21 @@ public class MainActivity extends BridgeActivity {
         return key.isEmpty() ? "cinenova-dev-key" : key;
     }
 
+    private static final class GatewaySources {
+        StreamInfo direct;
+        String filemoon;
+    }
+
     /**
-     * Consulta /v1/sources/* antes de abrir el WebView oculto. Devuelve el primer
-     * candidato hls/mp4 (preferentemente LAT) o null para seguir con el fallback.
+     * Consulta /v1/sources/* una sola vez. Devuelve el primer candidato hls/mp4
+     * (preferentemente LAT) y, si existe, el embed original de Filemoon para
+     * extraerlo en el WebView del teléfono (su CDN firma los segmentos con la IP del cliente).
      */
-    private StreamInfo resolveGatewayDirectStream(String tmdbId, boolean tv, int season, int episode) {
+    private GatewaySources resolveGatewaySources(String tmdbId, boolean tv, int season, int episode,
+                                                 int connectTimeoutMs, int readTimeoutMs) {
+        GatewaySources sources = new GatewaySources();
         String id = tmdbId == null ? "" : tmdbId.trim();
-        if (id.isEmpty()) return null;
+        if (id.isEmpty()) return sources;
         String origin = gatewayOrigin();
         String path = tv
             ? "/v1/sources/tv/" + id + "/" + Math.max(1, season) + "/" + Math.max(1, episode)
@@ -279,8 +296,8 @@ public class MainActivity extends BridgeActivity {
         try {
             URL url = new URL(origin + path);
             connection = (HttpURLConnection) url.openConnection();
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(6000);
+            connection.setConnectTimeout(Math.max(1000, connectTimeoutMs));
+            connection.setReadTimeout(Math.max(1000, readTimeoutMs));
             connection.setRequestMethod("GET");
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("x-api-key", gatewayApiKey());
@@ -288,7 +305,7 @@ public class MainActivity extends BridgeActivity {
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
                 Log.d("CinenovaGateway", "Sources HTTP " + status + " para " + id);
-                return null;
+                return sources;
             }
             StringBuilder body = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(
@@ -302,13 +319,17 @@ public class MainActivity extends BridgeActivity {
             JSONObject root = new JSONObject(body.toString());
             JSONArray candidates = root.optJSONArray("candidates");
             if (candidates == null) candidates = root.optJSONArray("sources");
-            if (candidates == null) return null;
+            if (candidates == null) return sources;
 
             StreamInfo first = null;
             StreamInfo latino = null;
             for (int position = 0; position < candidates.length(); position += 1) {
                 JSONObject candidate = candidates.optJSONObject(position);
                 if (candidate == null) continue;
+                if (sources.filemoon == null) {
+                    String filemoon = filemoonEmbedOf(candidate);
+                    if (!filemoon.isEmpty()) sources.filemoon = filemoon;
+                }
                 String kind = candidate.optString("kind", "").toLowerCase(Locale.ROOT);
                 if (!"hls".equals(kind) && !"mp4".equals(kind)) continue;
                 String raw = candidate.optString("url", "").trim();
@@ -323,22 +344,38 @@ public class MainActivity extends BridgeActivity {
                 StreamInfo info = gatewayStreamInfo(absolute, kind, candidate, origin);
                 if (info == null) continue;
                 if (first == null) first = info;
-                if ("LAT".equalsIgnoreCase(candidate.optString("language", ""))) {
+                if (latino == null && "LAT".equalsIgnoreCase(candidate.optString("language", ""))) {
                     latino = info;
-                    break;
                 }
+                // No se corta el recorrido hasta conocer si hay un Filemoon extraíble en el teléfono.
+                if (sources.filemoon != null && latino != null) break;
             }
             StreamInfo chosen = latino != null ? latino : first;
+            sources.direct = chosen;
             if (chosen != null) {
                 Log.d("CinenovaGateway", "Stream directo " + chosen.streamType + " para " + id);
             }
-            return chosen;
+            if (sources.filemoon != null) {
+                Log.d("CinenovaGateway", "Embed Filemoon para extracción local: " + sources.filemoon);
+            }
+            return sources;
         } catch (Exception error) {
             Log.d("CinenovaGateway", "Sin stream directo para " + id + ": " + error.getMessage());
-            return null;
+            return sources;
         } finally {
             if (connection != null) connection.disconnect();
         }
+    }
+
+    /** Extrae el embed de Filemoon de un candidato (directUrl o el parámetro u= del proxy). */
+    private String filemoonEmbedOf(JSONObject candidate) {
+        if (candidate == null) return "";
+        String direct = candidate.optString("directUrl", "").trim();
+        String raw = candidate.optString("url", "").trim();
+        String resolved = isFilemoonUrl(direct) ? direct : "";
+        if (resolved.isEmpty() && isFilemoonUrl(raw)) resolved = raw;
+        if (resolved.isEmpty()) resolved = filemoonEmbedFromProxy(raw);
+        return isFilemoonUrl(resolved) ? resolved : "";
     }
 
     private StreamInfo gatewayStreamInfo(String url, String kind, JSONObject candidate, String origin) {
@@ -376,6 +413,40 @@ public class MainActivity extends BridgeActivity {
 
     private boolean isUnlimPlay(String host) {
         return "unlimplay.com".equals(host) || host.endsWith(".unlimplay.com");
+    }
+
+    /** Filemoon y sus espejos (filemoon.sx/.to, bysedikamoum.com, etc.). */
+    private static boolean isFilemoonHost(String host) {
+        String value = host == null ? "" : host.toLowerCase(Locale.ROOT);
+        if (value.isEmpty()) return false;
+        for (String marker : FILEMOON_HOST_MARKERS) {
+            if (value.equals(marker) || value.startsWith(marker + ".")
+                || value.endsWith("." + marker) || value.contains("." + marker + ".")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isFilemoonUrl(String url) {
+        String value = url == null ? "" : url.trim();
+        if (!value.startsWith("http://") && !value.startsWith("https://")) return false;
+        try {
+            return isFilemoonHost(Uri.parse(value).getHost());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** El catálogo puede publicar /p/filemoon?u=<embed original>: recupera el embed directo. */
+    private static String filemoonEmbedFromProxy(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        try {
+            String value = Uri.parse(raw).getQueryParameter("u");
+            return isFilemoonUrl(value) ? value.trim() : "";
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     private boolean isMediaResource(Uri uri) {
@@ -641,43 +712,73 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void extractLiveStream(String itemId, String tmdbId, String mediaType, int season, int episode) {
+            startLiveExtraction(itemId, "", tmdbId, mediaType, season, episode);
+        }
+
+        /** La app ya conoce un embed de Filemoon: se extrae con la IP residencial del usuario. */
+        @JavascriptInterface
+        public void extractEmbedStream(String itemId, String embedUrl, String mediaType, int season, int episode) {
+            startLiveExtraction(itemId, embedUrl, "", mediaType, season, episode);
+        }
+
+        private void startLiveExtraction(String itemId, String embedUrl, String tmdbId,
+                                         String mediaType, int season, int episode) {
             final String id = itemId == null ? "" : itemId.trim();
             final String numericId = tmdbId == null ? "" : tmdbId.replaceAll("[^0-9]", "");
-            if (!id.matches("[A-Za-z0-9_-]{1,64}") || numericId.isEmpty()) {
+            final String explicit = isFilemoonUrl(embedUrl) ? embedUrl.trim() : "";
+            if (!id.matches("[A-Za-z0-9_-]{1,64}") || (numericId.isEmpty() && explicit.isEmpty())) {
                 notifyFailed(id);
                 return;
             }
             final boolean tv = "tv".equals(mediaType);
             final int s = Math.max(1, season);
             final int e = Math.max(1, episode);
-            final String embedUrl = "https://unlimplay.com" + (tv
-                ? "/f/embed/tv/" + numericId + "/" + s + "/" + e
-                : "/f/embed/movie/" + numericId);
             StreamExtractor previous = current;
             if (previous != null) previous.destroyActiveProbe();
             currentItemId = id;
             executor.execute(() -> {
                 if (!id.equals(currentItemId)) return;
-                LiveProbeBridge probeBridge = new LiveProbeBridge(id, embedUrl);
-                StreamExtractor extractor = new StreamExtractor(id, "", "", 14000L, true, probeBridge);
-                probeBridge.extractor = extractor;
-                current = extractor;
-                StreamInfo info;
-                try {
-                    info = extractor.extract(embedUrl);
-                } catch (Exception error) {
-                    info = null;
-                } finally {
-                    if (current == extractor) current = null;
+                final String unlimplay = "https://unlimplay.com" + (tv
+                    ? "/f/embed/tv/" + numericId + "/" + s + "/" + e
+                    : "/f/embed/movie/" + numericId);
+                String target = explicit;
+                if (target.isEmpty()) {
+                    GatewaySources sources = resolveGatewaySources(numericId, tv, s, e, 2000, 2500);
+                    target = sources.filemoon == null ? "" : sources.filemoon;
+                }
+                if (target.isEmpty()) target = unlimplay;
+                if (!id.equals(currentItemId)) return;
+                StreamInfo info = extractLiveTarget(id, target);
+                if ((info == null || info.url == null || info.url.isEmpty())
+                    && !numericId.isEmpty() && !target.equals(unlimplay)) {
+                    // El embed Filemoon no entregó manifiesto: se conserva el respaldo UnLimPlay.
+                    if (!id.equals(currentItemId)) return;
+                    Log.d("CinenovaLive", "Filemoon sin manifiesto; probando UnLimPlay para " + id);
+                    info = extractLiveTarget(id, unlimplay);
                 }
                 if (!id.equals(currentItemId)) return;
                 if (info == null || info.url == null || info.url.isEmpty()) {
-                    Log.d("CinenovaLive", "Sin stream directo en 14 s para " + id);
+                    Log.d("CinenovaLive", "Sin stream directo en 12 s para " + id);
                     notifyFailed(id);
                     return;
                 }
                 deliverLive(id, info);
             });
+        }
+
+        /** Ejecuta un intento de extracción y mantiene `current` para poder cancelarlo. */
+        private StreamInfo extractLiveTarget(String id, String target) {
+            LiveProbeBridge probeBridge = new LiveProbeBridge(id, target);
+            StreamExtractor extractor = new StreamExtractor(id, "", "", 12000L, true, probeBridge);
+            probeBridge.extractor = extractor;
+            current = extractor;
+            try {
+                return extractor.extract(target);
+            } catch (Exception error) {
+                return null;
+            } finally {
+                if (current == extractor) current = null;
+            }
         }
 
         @JavascriptInterface
@@ -695,6 +796,17 @@ public class MainActivity extends BridgeActivity {
             if (streamUrl.isEmpty()) {
                 notifyFailed(id);
                 return;
+            }
+            boolean localManifest = info.manifestText != null && !info.manifestText.isEmpty();
+            boolean filemoon = isFilemoonUrl(info.referer) || isFilemoonUrl(streamUrl);
+            if ((filemoon || localManifest) && vault != null && vault.server != null) {
+                // Filemoon firma sus segmentos con la IP del cliente. El loopback del teléfono
+                // reescribe el HLS y adjunta Referer/Origin/Cookie sin enviar video al VPS.
+                String local = vault.server.registerLive(info);
+                if (!local.isEmpty()) {
+                    streamUrl = local;
+                    Log.d("CinenovaLive", "Stream Filemoon/manifiesto servido en loopback para " + id);
+                }
             }
             String referer = info.referer == null || info.referer.isEmpty()
                 ? "https://unlimplay.com/" : info.referer;
@@ -1080,11 +1192,10 @@ public class MainActivity extends BridgeActivity {
                     settings.setUserAgentString(VAULT_USER_AGENT);
                     settings.setSupportMultipleWindows(false);
                     settings.setJavaScriptCanOpenWindowsAutomatically(false);
-                    // El WebView oculto tampoco debe enviar "X-Requested-With" a unlimplay.com.
+                    // El WebView oculto tampoco debe enviar "X-Requested-With" a embeds externos.
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
                         try {
-                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(
-                                settings, Collections.<String>emptySet());
+                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, APP_LOCAL_ORIGINS);
                         } catch (Exception ignored) {}
                     }
                     CookieManager.getInstance().setAcceptThirdPartyCookies(probe, true);
@@ -2023,6 +2134,19 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        /** Abre el WebView oculto y limpia siempre la referencia activa, incluso si falla. */
+        private StreamInfo extractWithProbe(String itemId, String url, String fallback, String fallback2) {
+            StreamExtractor extractor = new StreamExtractor(itemId, fallback, fallback2);
+            activeExtractor = extractor;
+            try {
+                return extractor.extract(url);
+            } catch (Exception error) {
+                return null;
+            } finally {
+                if (activeExtractor == extractor) activeExtractor = null;
+            }
+        }
+
         @JavascriptInterface
         public String startDownload(String metadataJson, String embedUrl) {
             try {
@@ -2070,48 +2194,55 @@ public class MainActivity extends BridgeActivity {
                 }
                 emitProgress(record, "downloading", "extracting");
                 final DownloadRecord pending = record;
+                String requestedFilemoon = metadata.optString("filemoonUrl", "").trim();
+                if (!isFilemoonUrl(requestedFilemoon)) {
+                    requestedFilemoon = isFilemoonUrl(embedUrl) ? embedUrl.trim() : "";
+                }
+                final String explicitFilemoon = requestedFilemoon;
                 String primaryUrl = embedUrl == null ? "" : embedUrl;
                 String fallbackUrl = "";
                 String fallbackUrl2 = "";
-                try {
-                    Uri embed = Uri.parse(embedUrl == null ? "" : embedUrl);
-                    String scheme = embed.getScheme();
-                    String authority = embed.getAuthority();
-                    if (scheme != null && authority != null) {
-                        String origin = scheme + "://" + authority;
-                        String unlimPath = "tv".equals(mediaType)
-                            ? "/p/unlimplay/f/embed/tv/" + tmdbId + "/" + season + "/" + episode
-                            : "/p/unlimplay/f/embed/movie/" + tmdbId;
-                        String tukiPath = "tv".equals(mediaType)
-                            ? "/p/tukiplay/embed/tv/" + tmdbId + "/" + season + "/" + episode
-                            : "/p/tukiplay/embed/movie/" + tmdbId;
-                        String embedPath = "tv".equals(mediaType)
-                            ? "/p/2embed/embedtv/" + tmdbId + "?s=" + season + "&e=" + episode
-                            : "/p/2embed/embed/" + tmdbId;
-                        primaryUrl = origin + unlimPath;
-                        fallbackUrl = origin + tukiPath;
-                        fallbackUrl2 = origin + embedPath;
-                    }
-                } catch (Exception ignored) {}
+                if (!explicitFilemoon.isEmpty()) {
+                    // Filemoon se resuelve en el teléfono con la IP del usuario, no en el gateway.
+                    primaryUrl = explicitFilemoon;
+                } else {
+                    try {
+                        Uri embed = Uri.parse(embedUrl == null ? "" : embedUrl);
+                        String scheme = embed.getScheme();
+                        String authority = embed.getAuthority();
+                        if (scheme != null && authority != null) {
+                            String origin = scheme + "://" + authority;
+                            String unlimPath = "tv".equals(mediaType)
+                                ? "/p/unlimplay/f/embed/tv/" + tmdbId + "/" + season + "/" + episode
+                                : "/p/unlimplay/f/embed/movie/" + tmdbId;
+                            String tukiPath = "tv".equals(mediaType)
+                                ? "/p/tukiplay/embed/tv/" + tmdbId + "/" + season + "/" + episode
+                                : "/p/tukiplay/embed/movie/" + tmdbId;
+                            String embedPath = "tv".equals(mediaType)
+                                ? "/p/2embed/embedtv/" + tmdbId + "?s=" + season + "&e=" + episode
+                                : "/p/2embed/embed/" + tmdbId;
+                            primaryUrl = origin + unlimPath;
+                            fallbackUrl = origin + tukiPath;
+                            fallbackUrl2 = origin + embedPath;
+                        }
+                    } catch (Exception ignored) {}
+                }
                 final String primary = primaryUrl;
                 final String fallback = fallbackUrl;
                 final String fallback2 = fallbackUrl2;
                 executor.execute(() -> {
-                    StreamInfo direct = resolveGatewayDirectStream(
-                        String.valueOf(tmdbId), "tv".equals(mediaType), season, episode);
-                    if (direct != null && beginDetectedDownload(pending, direct)) return;
-                    StreamExtractor extractor = new StreamExtractor(itemId, fallback, fallback2);
-                    activeExtractor = extractor;
-                    StreamInfo info;
-                    try {
-                        info = extractor.extract(primary);
-                    } finally {
-                        if (activeExtractor == extractor) activeExtractor = null;
+                    GatewaySources sources = resolveGatewaySources(
+                        String.valueOf(tmdbId), "tv".equals(mediaType), season, episode, 5000, 6000);
+                    String filemoon = explicitFilemoon;
+                    if (filemoon.isEmpty() && sources.filemoon != null) filemoon = sources.filemoon;
+                    if (!filemoon.isEmpty()) {
+                        Log.d("CinenovaVault", "Filemoon local para descarga: " + filemoon);
+                        StreamInfo local = extractWithProbe(itemId, filemoon, fallback, fallback2);
+                        if (local != null && beginDetectedDownload(pending, local)) return;
                     }
-                    if (info != null && info.url != null && !info.url.isEmpty()) {
-                        beginDetectedDownload(pending, info);
-                        return;
-                    }
+                    if (sources.direct != null && beginDetectedDownload(pending, sources.direct)) return;
+                    StreamInfo info = extractWithProbe(itemId, primary, fallback, fallback2);
+                    if (info != null && beginDetectedDownload(pending, info)) return;
                     synchronized (this) {
                         if (startedItems.contains(itemId)) return;
                     }
@@ -2231,6 +2362,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void extractLiveStream(String itemId, String tmdbId, String mediaType, int season, int episode) {
             if (liveBridge != null) liveBridge.extractLiveStream(itemId, tmdbId, mediaType, season, episode);
+        }
+
+        @JavascriptInterface
+        public void extractEmbedStream(String itemId, String embedUrl, String mediaType, int season, int episode) {
+            if (liveBridge != null) liveBridge.extractEmbedStream(itemId, embedUrl, mediaType, season, episode);
         }
 
         @JavascriptInterface

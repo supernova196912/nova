@@ -398,15 +398,16 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
     const stopTimer = () => { if (timer){ clearInterval(timer); timer = 0; } };
     const settle = async (ok, message) => {
       if (settled) return;
-      settled = true; stopTimer(); video.onplaying = null;
+      settled = true; stopTimer(); video.onplaying = video.onloadeddata = video.onplay = null;
       releaseGateBusy = false; modalLocked = false; closeModal();
       if (message) toast(message);
       resolve(Boolean(ok));
     };
     const openClip = () => {
+      // El píxel de clic también sale del dispositivo, aunque el clip no traiga destino.
+      gateFirePixels(activeClip.clickTrackingUrls, firedClicks);
       const destination = gateSafeUrl(activeClip.clickUrl);
       if (!destination) return;
-      gateFirePixels(activeClip.clickTrackingUrls, firedClicks);
       try {
         const opened = window.open(destination, "_blank", "noopener,noreferrer");
         if (!opened) location.href = destination;
@@ -451,7 +452,12 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
         clickLink.removeAttribute("href");
         clickLink.hidden = true;
       }
-      video.onplaying = () => gateFirePixels(activeClip.impressionUrls, firedImpressions);
+      // El píxel de impresión sale del WebView del usuario; se reintenta en loadeddata/play
+      // porque algunos clips no emiten "playing" antes del salto.
+      const fireImpression = () => gateFirePixels(activeClip.impressionUrls, firedImpressions);
+      video.onplaying = fireImpression;
+      video.onloadeddata = fireImpression;
+      video.onplay = fireImpression;
       video.src = String(activeClip.url || "");
       try { video.play?.().catch?.(() => {}); } catch(e) {}
       let remaining = seconds;
@@ -482,6 +488,7 @@ async function renewExpiredItem(item){
 }
 async function retryDownload(item){
   if (!canUseOfflineDownloads()) return;
+  // Reanuda sin compuerta: reutiliza los segmentos .cnv existentes y no dispara pre-roll otra vez.
   const resumed = vaultResult(vaultCall("resumeDownload", item.itemId));
   if (resumed.ok){ toast("Descarga reanudada"); refreshDownloads(); return; }
   toast(downloadErrorText(resumed.reason) || "No se pudo reanudar la descarga");
@@ -1442,14 +1449,21 @@ window.__onCinenovaLiveStreamFailed = itemId => {
   const done = liveStreamWaiters.get(String(itemId)); if (!done) return;
   liveStreamWaiters.delete(String(itemId)); done({ ok: false });
 };
-function requestLiveStream(type, tmdbId, season, episode){
+function requestLiveStream(type, tmdbId, season, episode, filemoonUrl){
   const bridge = liveStreamBridge();
   if (!bridge || !tmdbId) return null;
   const itemId = `live_${tmdbId}_${Date.now().toString(36)}`;
+  const mediaType = type === "tv" ? "tv" : "movie";
   const promise = new Promise(resolve => {
-    const timer = setTimeout(() => { if (liveStreamWaiters.delete(itemId)) resolve({ ok: false }); }, 17000);
+    const timer = setTimeout(() => { if (liveStreamWaiters.delete(itemId)) resolve({ ok: false }); }, 20000);
     liveStreamWaiters.set(itemId, result => { clearTimeout(timer); resolve(result); });
-    try { bridge.extractLiveStream(itemId, String(tmdbId), type === "tv" ? "tv" : "movie", Number(season) || 1, Number(episode) || 1); }
+    try {
+      if (filemoonUrl && typeof bridge.extractEmbedStream === "function"){
+        bridge.extractEmbedStream(itemId, String(filemoonUrl), mediaType, Number(season) || 1, Number(episode) || 1);
+      } else {
+        bridge.extractLiveStream(itemId, String(tmdbId), mediaType, Number(season) || 1, Number(episode) || 1);
+      }
+    }
     catch(e){ liveStreamWaiters.delete(itemId); clearTimeout(timer); resolve({ ok: false }); }
   });
   return { itemId, promise };
@@ -1458,8 +1472,17 @@ function abortLiveRequest(itemId){
   const waiter = liveStreamWaiters.get(String(itemId)); if (!waiter) return;
   liveStreamWaiters.delete(String(itemId)); waiter({ ok: false });
 }
+function destroyPlayerHls(player){
+  if (!player) return;
+  const hls = player._hls;
+  player._hls = null;
+  if (hls){ try { hls.destroy(); } catch(e){} }
+}
+function removeAppPlayerOverlays(){
+  $$(".app-player-overlay").forEach(player => { destroyPlayerHls(player); player.remove(); });
+}
 function createLiveLoadingOverlay(title){
-  $(".app-player-overlay")?.remove();
+  removeAppPlayerOverlays();
   const player = document.createElement("div");
   player.className = "player-frame player-fullscreen app-player-overlay live-player-overlay";
   player.dataset.title = String(title || "");
@@ -1473,8 +1496,8 @@ function createLiveLoadingOverlay(title){
   requestAnimationFrame(() => player.focus({preventScroll:true}));
   return player;
 }
-async function startLivePlayback(id, type, season, episode, metadata, title, trigger){
-  const request = requestLiveStream(type === "tv" ? "tv" : "movie", id, season, episode);
+async function startLivePlayback(id, type, season, episode, metadata, title, trigger, filemoonUrl){
+  const request = requestLiveStream(type === "tv" ? "tv" : "movie", id, season, episode, filemoonUrl);
   if (!request) return startDetailPlayback(id, type, season, episode, metadata, { skipLive: true, trigger });
   let settled = false;
   const player = createLiveLoadingOverlay(title);
@@ -1508,10 +1531,52 @@ async function startLivePlayback(id, type, season, episode, metadata, title, tri
   settled = true;
   cleanup();
   if (!result.ok || !result.url) return startDetailPlayback(id, type, season, episode, metadata, { skipLive: true, trigger });
+  if (/^http:\/\/127\.0\.0\.1:\d+\//.test(result.url) && playLocalLiveStream(result.url, title)) return;
   startDetailPlayback(id, type, season, episode, metadata, {
     trigger,
     direct: { url: result.url, type: result.type, referer: result.referer }
   });
+}
+/* Manifiestos Filemoon capturados en memoria: el loopback del teléfono ya reescribió
+   los segmentos absolutos y adjunta Referer/Cookie. Hls.js los reproduce en la IP del usuario. */
+function playLocalLiveStream(url, title){
+  if (!url) return false;
+  window.cinenovaExitPlayerFullscreen?.();
+  const player = document.createElement("div");
+  player.className = "player-frame player-fullscreen app-player-overlay offline-player-overlay local-live-player";
+  player.dataset.title = String(title || "");
+  const video = document.createElement("video");
+  video.controls = true; video.autoplay = true; video.playsInline = true; video.tabIndex = 0;
+  video.setAttribute("playsinline", "");
+  const hud = document.createElement("div"); hud.className = "player-hud visible";
+  const exit = document.createElement("button");
+  exit.type = "button"; exit.className = "player-exit-btn"; exit.textContent = "← Salir";
+  exit.setAttribute("aria-label", "Salir del reproductor");
+  exit.addEventListener("click", () => window.cinenovaExitPlayerFullscreen?.());
+  hud.append(exit); player.append(video, hud); document.body.append(player);
+  window.CinenovaTvRemote?.setPlayerFullscreen(true);
+  const Hls = window.Hls;
+  if (Hls && typeof Hls === "function" && Hls.isSupported?.()){
+    try {
+      const hls = new Hls({ enableWorker: true, maxBufferLength: 60, maxMaxBufferLength: 120, backBufferLength: 30 });
+      player._hls = hls;
+      let recovered = false;
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data?.fatal) return;
+        if (!recovered){ recovered = true; try { hls.startLoad(); return; } catch(e) {} }
+        try { hls.destroy(); } catch(e) {}
+        toast("No se pudo reproducir el stream local.");
+      });
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { try { const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch(e) {} });
+      hls.loadSource(url);
+      hls.attachMedia(video);
+    } catch(e) { video.src = url; }
+  } else {
+    video.src = url;
+  }
+  try { const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch(e) {}
+  requestAnimationFrame(() => video.focus({preventScroll:true}));
+  return true;
 }
 
 function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, options = {}){
@@ -1522,7 +1587,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   lastPlaybackTrigger = trigger;
   const nextContext = makePlayerContext(type, season, episode, metadata);
   if (!options.direct && !options.skipLive && isNativeApp() && liveStreamBridge()){
-    return startLivePlayback(id, type, season, episode, metadata, playerDisplayTitle(nextContext, season, episode), trigger);
+    return startLivePlayback(id, type, season, episode, metadata, playerDisplayTitle(nextContext, season, episode), trigger, options.filemoonUrl);
   }
   if(currentDetailContext) currentDetailContext.id=id;
   currentPlayerContext=nextContext;
@@ -1549,7 +1614,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   document.body.classList.toggle("gateway-player-active", gatewayOverlay);
   const src = playerURL.href;
   if (overlayPlayback){
-    $(".app-player-overlay")?.remove();
+    removeAppPlayerOverlays();
     const player = document.createElement("div"); player.className = "player-frame player-fullscreen app-player-overlay"; player.id = `player-${id}`;
     player.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
     const frame = document.createElement("iframe");
@@ -1661,7 +1726,7 @@ function showPlayerHud(key){
 window.cinenovaExitPlayerFullscreen = () => {
   const frame = $(".player-frame.player-fullscreen iframe");
   $$(".player-frame.player-fullscreen").forEach(player => player.classList.remove("player-fullscreen"));
-  $$(".app-player-overlay").forEach(player => { $$("video", player).forEach(video => { try{ video.pause(); }catch(e){} }); const loader=$(".player-loader",player); if(loader){ clearTimeout(loader._debugTimer); removePlayerLoader(loader); } $("#playerDebugInfo",player)?.remove(); player.remove(); });
+  $$(".app-player-overlay").forEach(player => { destroyPlayerHls(player); $$("video", player).forEach(video => { try{ video.pause(); video.removeAttribute("src"); video.load(); }catch(e){} }); const loader=$(".player-loader",player); if(loader){ clearTimeout(loader._debugTimer); removePlayerLoader(loader); } $("#playerDebugInfo",player)?.remove(); player.remove(); });
   frame?.blur();
   document.body.classList.remove("gateway-player-active");
   window.CinenovaTvRemote?.setPlayerFullscreen(false);

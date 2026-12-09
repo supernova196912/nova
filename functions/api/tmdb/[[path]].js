@@ -1,5 +1,7 @@
 const DEFAULT_ALLOWED_ORIGINS = new Set([
   "https://nova-2yi.pages.dev",
+  "https://novapelis.com",
+  "https://www.novapelis.com",
   "http://127.0.0.1",
   "http://127.0.0.1:8000",
   "https://127.0.0.1",

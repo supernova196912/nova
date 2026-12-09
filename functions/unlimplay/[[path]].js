@@ -360,7 +360,7 @@ function rewriteText(text, contentType, requestUrl) {
 }
 
 function originAllowed(request, env) {
-  const allowed = new Set(["https://nova-2yi.pages.dev", "http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1", "capacitor://localhost"]);
+  const allowed = new Set(["https://nova-2yi.pages.dev", "https://novapelis.com", "https://www.novapelis.com", "http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1", "capacitor://localhost"]);
   for (const item of (env.CINENOVA_ALLOWED_ORIGINS || "").split(",")) { try { if (item.trim()) allowed.add(new URL(item.trim()).origin); } catch {} }
   const supplied = [request.headers.get("Origin"), request.headers.get("Referer")].filter(Boolean);
   const parsed = supplied.map(value => { try { return new URL(value); } catch { return null; } });

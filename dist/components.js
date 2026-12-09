@@ -18,17 +18,14 @@
     const type = D.typeOf(item, fallbackType);
     const title = D.titleOf(item);
     const rank = Number(options.rank) || 0;
-    const future = D.isFutureRelease?.(item) || false;
     const episode = options.episode && Number(options.episode.episode) > 0 ? options.episode : null;
     const href = episode
       ? D.episodeHref(item.id, title, episode.season, episode.episode)
       : D.mediaHref(type, item);
     const classes = ["card", "media-card"];
     if (rank) classes.push("ranking");
-    if (future) classes.push("future-release");
     if (options.extended) classes.push("media-card-extended");
     const badges = [];
-    if (future) badges.push('<span class="mc-badge mc-future">FUTURO ESTRENO</span>');
     if (type === "tv") badges.push('<span class="mc-badge mc-type">Serie</span>');
     if (isNew(item)) badges.push('<span class="mc-badge mc-new">Nuevo</span>');
     if (episode) badges.push(`<span class="mc-badge mc-episode">Nuevo ep. · T${Number(episode.season)} · E${Number(episode.episode)}</span>`);
@@ -36,7 +33,7 @@
       ? `<p class="mc-overview">${esc(item.overview || "Sin sinopsis disponible.")}</p><span class="mc-extra">${item.number_of_seasons ? `${item.number_of_seasons} temporada${item.number_of_seasons === 1 ? "" : "s"}` : ""}</span>`
       : "";
     return `<a class="${classes.join(" ")}" href="${href}" aria-label="${esc(title)}${rank ? `, posición ${rank}` : ""}">
-      <span class="poster">${rank ? `<span class="mc-rank" aria-hidden="true">${rank}</span>` : ""}<img loading="lazy" src="${D.image(item.poster_path, "w342")}" alt="${esc(title)}"><span class="mc-score">★ ${D.scoreOf(item.vote_average)}</span></span>
+      <span class="poster">${rank ? `<span class="mc-rank" aria-hidden="true">${rank}</span>` : ""}<img loading="lazy" src="${D.image(item.poster_path, "w342")}" alt="${esc(title)}">${Number(item.vote_average) > 0 ? `<span class="mc-score">★ ${D.scoreOf(item.vote_average)}</span>` : ""}</span>
       <span class="mc-body"><span class="ctitle">${esc(title)}</span><span class="cmeta">${D.yearOf(item) || "—"}${type === "tv" && !options.hideType ? " · Serie" : ""}</span>${badges.length ? `<span class="mc-badges">${badges.join("")}</span>` : ""}${extended}</span>
     </a>`;
   }

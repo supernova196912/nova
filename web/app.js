@@ -64,7 +64,7 @@ function setSeo(title, description, path = "/", schema = null, robots = "index, 
   const canonical = $("link[rel='canonical']"); if (canonical) canonical.href = new URL(path, location.origin).href;
   const ogTitle = $("meta[property='og:title']"); if (ogTitle) ogTitle.content = title;
   const ogDesc = $("meta[property='og:description']"); if (ogDesc) ogDesc.content = description.slice(0, 300);
-  const ld = $("#structuredData"); if (ld) ld.textContent = JSON.stringify(schema || {"@context":"https://schema.org","@type":"WebSite",name:"CINENOVA",url:location.origin,description, potentialAction:{"@type":"SearchAction",target:location.origin+"/#/buscar?q={search_term_string}","query-input":"required name=search_term_string"}});
+  const ld = $("#structuredData"); if (ld) ld.textContent = JSON.stringify(schema || {"@context":"https://schema.org","@type":"WebSite",name:"NOVAPELIS",url:location.origin,description, potentialAction:{"@type":"SearchAction",target:location.origin+"/#/buscar?q={search_term_string}","query-input":"required name=search_term_string"}});
 }
 let isTvMode = false;
 let nativeDpadTvMode = false;
@@ -594,7 +594,7 @@ function renderDownloads(){
   cleanup.push(() => clearInterval(downloadTicker));
 }
 function downloadsView(){
-  setSeo("Descargas — CINENOVA", "Gestiona tus descargas offline protegidas.", "/descargas", null, "noindex, follow");
+  setSeo("Descargas — NOVAPELIS", "Gestiona tus descargas offline protegidas.", "/descargas", null, "noindex, follow");
   renderDownloads();
 }
 function updateDownloadView(info){
@@ -691,7 +691,10 @@ function staticRow(title, inner, extra = ""){ return inner ? `<section class="bl
 
 /* ===== LISTAS ===== */
 const today = new Date().toISOString().slice(0, 10);
-const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+function isReleased(item){
+  const raw = String(item?.release_date || item?.first_air_date || "").slice(0, 10);
+  return !raw || raw <= today;
+}
 const LISTS = {
   "top-peliculas":     {t:"Top películas hoy", type:"movie", path:"/trending/movie/day", top:true},
   "top-series":        {t:"Top series hoy", type:"tv", path:"/trending/tv/day", top:true},
@@ -726,7 +729,6 @@ const GENRE_ROWS = [[28,"Acción"],[35,"Comedia"],[27,"Terror"],[10749,"Romance"
 GENRE_ROWS.forEach(([g, n]) => LISTS["genero-" + g] = {t:n, type:"movie", path:"/discover/movie", p:() => ({with_genres:g, sort_by:"popularity.desc", "vote_count.gte":50})});
 
 const HOME_ROWS = [
-  {id:"upcoming", title:"Futuros estrenos", type:"movie", path:"/discover/movie", p:() => ({"primary_release_date.gte":tomorrow, region:REGION, include_adult:false, sort_by:"primary_release_date.asc"}), href:"#/explorar?tipo=pelicula&sort=upcoming"},
   {id:"popular-movies", title:"Películas más vistas", type:"movie", path:"/movie/popular", href:"#/explorar?tipo=pelicula&sort=popular"},
   {id:"now-playing", title:"Estrenos ya disponibles", type:"movie", path:"/movie/now_playing", p:() => ({region:REGION}), href:"#/explorar?tipo=pelicula&sort=newest"},
   {id:"on-the-air", title:"Nuevos capítulos disponibles", type:"tv", path:"/tv/on_the_air", href:"#/explorar?tipo=serie&sort=on-the-air", episodeFromItem:true},
@@ -797,7 +799,7 @@ async function fillRow(sec){
     const d = await api(L.path, L.p ? L.p() : {});
     const items = (d.results || [])
       .filter(x => x.poster_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, L.type)))
-      .filter(x => L.id !== "upcoming" || CINE.isFutureRelease?.(x))
+      .filter(isReleased)
       .slice(0, 20);
     if (!items.length){ sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>'; return; }
     sc.innerHTML = items.map((it, i) => {
@@ -867,15 +869,15 @@ function infiniteGrid(grid, path, params, type, filter, onFirstPage, options = {
 /* ===== PÁGINAS ===== */
 async function home(){
   const t = routeToken;
-  document.title = "CINENOVA — Películas y series";
-  setSeo("CINENOVA — Películas y series", "Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.", "/");
+  document.title = "NOVAPELIS — Películas y series";
+  setSeo("NOVAPELIS — Películas y series", "Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.", "/");
   const rows = kidsModeEnabled ? HOME_ROWS.slice(0, 2) : [...personalRows(), ...HOME_ROWS];
   app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(rows);
   observeRows(app);
   try{
     const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {with_genres:10751,certification_country:"AR","certification.lte":"ATP",include_adult:false,sort_by:"popularity.desc"} : {});
     if (t !== routeToken) return;
-    renderHero(d.results.filter(x => x.backdrop_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, x.media_type || "movie"))).slice(0, 5));
+    renderHero(d.results.filter(x => x.backdrop_path && x.media_type !== "person" && isReleased(x) && (!kidsModeEnabled || isChildCatalogItem(x, x.media_type || "movie"))).slice(0, 5));
   }catch(e){
     $("#hero").remove();
     if (isTvMode) requestAnimationFrame(() => $("#tvSidebar [data-r='']")?.focus());
@@ -905,15 +907,14 @@ function renderHero(items){
       s.setAttribute("aria-hidden", String(k !== cur));
     });
     const it = items[cur], type = typeOf(it,"movie"), fav = isFav(type, it.id);
-    const future = Boolean(CINE.isFutureRelease?.(it));
     const ov = (it.overview || "").length > 230 ? it.overview.slice(0, 230).trim() + "…" : (it.overview || "");
     $("#hc").innerHTML = `<div class="hcontent" key="${cur}">
-      <div class="hero-meta"><span class="hero-type-pill">${typeName(it)}</span>${future ? '<span class="hero-future">FUTURO ESTRENO</span>' : ""}<span class="hero-score">★ ${score(it.vote_average)}</span><span class="hero-year">${year(it)}</span></div>
+      <div class="hero-meta"><span class="hero-type-pill">${typeName(it)}</span>${Number(it.vote_average) > 0 ? `<span class="hero-score">★ ${score(it.vote_average)}</span>` : ""}<span class="hero-year">${year(it)}</span></div>
       <h1>${esc(titleOf(it))}</h1>
       <div class="hgen">${esc(genreNames(it))}</div>
       <p>${esc(ov)}</p>
       <div class="actions">
-        <a class="btn${future ? " ghost" : ""}" data-hero-action="watch" href="${detailHref(type,it)}">${future ? "Próximamente" : "▶ Ver ahora"}</a>
+        <a class="btn" data-hero-action="watch" href="${detailHref(type,it)}">▶ Ver ahora</a>
         <button class="btn ghost" data-hero-action="trailer" data-act="trailer" data-type="${type}" data-id="${it.id}">Tráiler</button>
         <button class="btn ghost ${fav ? "fav-on" : ""}" data-hero-action="favorite" data-act="fav" data-type="${type}" data-id="${it.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
       </div>
@@ -980,8 +981,8 @@ function catalogPage(forcedType, q){
   const networkName = CATALOG_NETWORKS.nameFor(networkId) || "";
   const label = type === "tv" ? "Series" : "Películas";
   const title = genreName ? `${label} de ${genreName}` : networkName ? `Series de ${networkName}` : sortKey === "upcoming" ? "Próximos estrenos" : sortKey === "top-rated" ? `${label} mejor valoradas` : label;
-  document.title = `${title} — CINENOVA`;
-  setSeo(`${title} — CINENOVA`, `Explora ${title.toLowerCase()} con filtros por género, plataforma, idioma y año.`, type === "tv" ? "/series" : "/peliculas");
+  document.title = `${title} — NOVAPELIS`;
+  setSeo(`${title} — NOVAPELIS`, `Explora ${title.toLowerCase()} con filtros por género, plataforma, idioma y año.`, type === "tv" ? "/series" : "/peliculas");
   const link = values => catalogHref(type, {genre:genreSlug, sort:sortKey, network:networkSlug, original_language:lang, year:yr, ...values});
   const years = [""]; for (let y = new Date().getFullYear() + 1; y >= 1940; y--) years.push(String(y));
   const genreOptions = CATALOG_GENRES.options(type);
@@ -1029,8 +1030,8 @@ function trending(q){
   const mediaParam = q.get("tipo") || "todas";
   const media = mediaParam === "pelicula" ? "movie" : mediaParam === "serie" ? "tv" : "all";
   const winLabel = win === "week" ? "esta semana" : "hoy";
-  document.title = `Tendencias ${winLabel} — CINENOVA`;
-  setSeo(`Tendencias ${winLabel} — CINENOVA`, "Consulta las películas y series más populares del momento.", "/tendencias");
+  document.title = `Tendencias ${winLabel} — NOVAPELIS`;
+  setSeo(`Tendencias ${winLabel} — NOVAPELIS`, "Consulta las películas y series más populares del momento.", "/tendencias");
   const link = (time, tipo) => `#/tendencias?time=${time}&tipo=${tipo}`;
   app.innerHTML = `<div class="page catalog-page">
     ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"}, {label:"Tendencias"}]) : ""}
@@ -1046,8 +1047,8 @@ function trending(q){
 
 function kidsCatalogPage(){
   const L = LISTS.infantiles;
-  document.title = "Infantil — CINENOVA";
-  setSeo("Infantil — CINENOVA", "Películas y series aptas para toda la familia, con clasificación familiar verificada.", "/lista/infantiles");
+  document.title = "Infantil — NOVAPELIS";
+  setSeo("Infantil — NOVAPELIS", "Películas y series aptas para toda la familia, con clasificación familiar verificada.", "/lista/infantiles");
   const tabs = `<div class="tabs">${L.tabs.map(x => `<a class="chip ${x === "infantiles" ? "on" : ""}" href="#/lista/${x}">${esc(LISTS[x].t)}</a>`).join("")}</div>`;
   app.innerHTML = `<div class="page catalog-page">
     ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Infantil"}]) : ""}
@@ -1071,8 +1072,8 @@ function listPage(k){
   const L = LISTS[k];
   if (!L) return notFound();
   if (k === "infantiles") return kidsCatalogPage();
-  document.title = L.t + " — CINENOVA";
-  setSeo(L.t + " — CINENOVA", `Explora ${L.t} en CINENOVA.`, k === "infantiles" ? "/lista/infantiles" : "/" + k);
+  document.title = L.t + " — NOVAPELIS";
+  setSeo(L.t + " — NOVAPELIS", `Explora ${L.t} en NOVAPELIS.`, k === "infantiles" ? "/lista/infantiles" : "/" + k);
   const tabs = L.tabs ? `<div class="tabs">${L.tabs.map(x => `<a class="chip ${x === k ? "on" : ""}" href="#/lista/${x}">${esc(LISTS[x].t)}</a>`).join("")}</div>` : "";
   app.innerHTML = `<div class="page"><h1>${esc(L.t)}</h1>${tabs}<div class="grid" id="grid"></div></div>`;
   infiniteGrid($("#grid"), L.path, L.p ? L.p() : {}, L.type, x => x.poster_path && (!kidsModeEnabled || isChildCatalogItem(x,L.type)));
@@ -1083,8 +1084,8 @@ function search(q){
   const tipoParam = ["pelicula","serie","persona"].includes(q.get("tipo")) ? q.get("tipo") : ["movie","tv","person"].includes(q.get("tipo")) ? ({movie:"pelicula",tv:"serie",person:"persona"}[q.get("tipo")]) : "todas";
   const tipo = tipoParam === "pelicula" ? "movie" : tipoParam === "serie" ? "tv" : tipoParam === "persona" ? "person" : "multi";
   const quickLinks = kidsModeEnabled ? [["Películas infantiles","#/explorar?tipo=pelicula&genre=family"],["Series infantiles","#/explorar?tipo=serie&genre=kids"],["Animación","#/explorar?tipo=pelicula&genre=animation"]] : [["Tendencias","#/tendencias"],["Acción","#/explorar?tipo=pelicula&genre=action"],["Anime","#/explorar?tipo=serie&genre=animation"],["Ciencia ficción","#/explorar?tipo=pelicula&genre=science-fiction"],["Comedia","#/explorar?tipo=pelicula&genre=comedy"],["Terror","#/explorar?tipo=pelicula&genre=horror"],["Doramas","#/explorar?tipo=serie&original_language=ko"]];
-  document.title = `Buscar: ${query} — CINENOVA`;
-  setSeo(query ? `Buscar: ${query} — CINENOVA` : "Buscar — CINENOVA", query ? `Resultados de búsqueda para ${query} en CINENOVA.` : "Busca películas, series y personas.", "/buscar", null, "noindex, follow");
+  document.title = `Buscar: ${query} — NOVAPELIS`;
+  setSeo(query ? `Buscar: ${query} — NOVAPELIS` : "Buscar — NOVAPELIS", query ? `Resultados de búsqueda para ${query} en NOVAPELIS.` : "Busca películas, series y personas.", "/buscar", null, "noindex, follow");
   const form = `<form class="search-page-form" id="searchForm"><input id="searchQuery" type="search" value="${esc(query)}" ${isTvMode ? "readonly" : ""} placeholder="Buscar películas, series o actores" aria-label="Buscar películas, series o actores"><button class="btn primary" type="submit">Buscar</button></form>`;
   if (!query){
     app.innerHTML = `<div class="page search-page"><h1>Buscar</h1>${form}<p class="muted">Escribí un título${kidsModeEnabled ? " infantil o familiar" : ", una serie o el nombre de un actor"}.</p><nav class="search-quick-links" aria-label="Búsquedas rápidas">${quickLinks.map(([label,href])=>`<a class="chip" href="${href}">${label}</a>`).join("")}</nav></div>`;
@@ -1180,9 +1181,9 @@ async function detail(type, id, options = {}){
   if (currentParts[1] !== expectedSlug) history.replaceState(null,"",`/#/${publicType(type)}/${expectedSlug}`);
   const overlayPlayback = isNativeApp() || isTvMode;
   const tvApp = isNativeApp() && isTvMode;
-  document.title = title + " — CINENOVA";
+  document.title = title + " — NOVAPELIS";
   const canonicalPath = `/${type === "tv" ? "serie" : "pelicula"}/${id}`;
-  setSeo(`${title} — CINENOVA`, d.overview || `${title}: ficha, reparto, tráiler y más información.`, canonicalPath, {"@context":"https://schema.org","@type":type === "tv" ? "TVSeries" : "Movie",name:title,description:d.overview || "",image:img(d.poster_path,"w500"),datePublished:d.release_date || d.first_air_date,aggregateRating:d.vote_average ? {"@type":"AggregateRating",ratingValue:d.vote_average,ratingCount:d.vote_count} : undefined});
+  setSeo(`${title} — NOVAPELIS`, d.overview || `${title}: ficha, reparto, tráiler y más información.`, canonicalPath, {"@context":"https://schema.org","@type":type === "tv" ? "TVSeries" : "Movie",name:title,description:d.overview || "",image:img(d.poster_path,"w500"),datePublished:d.release_date || d.first_air_date,aggregateRating:d.vote_average ? {"@type":"AggregateRating",ratingValue:d.vote_average,ratingCount:d.vote_count} : undefined});
   const otitle = d.original_title || d.original_name;
   const futureRelease = Boolean(CINE.isFutureRelease?.(d));
   const cert = getCert(d, type);
@@ -1234,10 +1235,7 @@ async function detail(type, id, options = {}){
         <div><h3>Episodios</h3><p id="episodeSeasonLabel">Temporada ${initialSeasonNumber} · Elegí un capítulo para reproducir.</p></div>
       </div><div class="episode-list" id="episodeList" aria-live="polite"></div></section>` : "";
 
-  const genreChips = (d.genres || []).map(g => {
-    const slug = CATALOG_GENRES.slugFor(type, g.id);
-    return slug ? `<a class="chip" href="${catalogHref(type, {genre:slug})}">${esc(g.name)}</a>` : `<span class="chip">${esc(g.name)}</span>`;
-  }).join("");
+  const genreChips = (d.genres || []).map(g => `<span class="chip genre-chip">${esc(g.name)}</span>`).join("");
   const networkChips = type === "tv" ? (d.networks || []).map(n => {
     const slug = CATALOG_NETWORKS.slugFor(n.id);
     return slug ? `<a class="chip" href="${catalogHref("tv", {network:slug})}">${esc(n.name)}</a>` : `<span class="chip">${esc(n.name)}</span>`;
@@ -1248,7 +1246,7 @@ async function detail(type, id, options = {}){
     <div class="dinner">
       <div class="dposter">${d.poster_path ? `<img src="${img(d.poster_path, "w500")}" alt="">` : `<div class="noimg" style="aspect-ratio:2/3">${esc(title)}</div>`}</div>
       <div class="dinfo">
-        <div class="detail-badges"><span class="tag">${typeName(type)} ${year(d)}</span>${futureRelease ? '<span class="future-badge">FUTURO ESTRENO</span>' : ""}</div>
+        <div class="detail-badges"><span class="tag">${typeName(type)} ${year(d)}</span></div>
         <h1>${esc(title)}</h1>
         ${otitle && otitle !== title ? `<div class="otitle">${esc(otitle)}</div>` : ""}
         <div class="facts">${facts}</div>
@@ -1364,7 +1362,7 @@ async function episodeView(id, season, episode, slug){
   if (t !== routeToken) return;
   currentDetailContext = {id:d.id, type:"tv", title, runTime:runtime || 45, posterPath:d.poster_path || ""};
   remember(d, "tv");
-  const seoTitle = `${title} — ${numberLabel}${ep.name ? ` · ${ep.name}` : ""} — CINENOVA`;
+  const seoTitle = `${title} — ${numberLabel}${ep.name ? ` · ${ep.name}` : ""} — NOVAPELIS`;
   document.title = seoTitle;
   setSeo(seoTitle, ep.overview || d.overview || `Episodio ${episode} de ${title}.`, `/serie/${id}`);
   const prev = prevEpisode ? { season, episode:prevEpisode.episode_number } : prevSeason;
@@ -1406,7 +1404,7 @@ function filterEpisodeCards(query){
   } else if (empty && cards.length) empty.hidden = true;
 }
 function makePlayerContext(type,season,episode,metadata={}){
-  const base=currentDetailContext || {id:"",type,title:"CINENOVA",runTime:45};
+  const base=currentDetailContext || {id:"",type,title:"NOVAPELIS",runTime:45};
   if(type!=="tv") return {id:base.id,type,title:base.title,subtitle:"",runTime:0,next:null};
   const options=$$("#playSeason option"), current=options.findIndex(option=>Number(option.value)===Number(season));
   const seasonCount=Number(options[current]?.dataset.episodes)||currentEpisodeCount;
@@ -1417,9 +1415,9 @@ function makePlayerContext(type,season,episode,metadata={}){
   const runtime=Number(metadata.runtime)||Number(trigger?.dataset.runtime)||base.runTime||45;
   return {id:base.id,type,title:base.title,subtitle:`${season}x${episode} · ${name}`,runTime:runtime,next};
 }
-function sendPlayerContext(frame){ if(currentPlayerContext) frame?.contentWindow?.postMessage({type:"cinenova-player-context",...currentPlayerContext},"*"); }
+function sendPlayerContext(frame){ if(currentPlayerContext) frame?.contentWindow?.postMessage({type:"cinenova-player-context",context:currentPlayerContext},"*"); }
 function playerDisplayTitle(context, season, episode){
-  const title = String(context?.title || "CINENOVA").trim() || "CINENOVA";
+  const title = String(context?.title || "NOVAPELIS").trim() || "NOVAPELIS";
   if (context?.type !== "tv") return title;
   const seasonNumber = Number(season) || 1, episodeNumber = Number(episode) || 1;
   const base = `${title} · ${seasonNumber}x${episodeNumber}`;
@@ -1637,8 +1635,12 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     if (overlayPlayback){
       const loader = createPlayerLoader(); player.append(loader);
       frame.addEventListener("load", () => { sendPlayerContext(frame); schedulePlayerLoaderRemoval(loader); focusPlayerFrame(frame, true); }, {once:true});
+    } else {
+      frame.addEventListener("load", () => sendPlayerContext(frame), {once:true});
     }
     frame.src = src;
+  } else {
+    sendPlayerContext(frame);
   }
   createPlayerHud(player, frame);
   player.scrollIntoView({behavior:"smooth", block:"start"});
@@ -1658,7 +1660,7 @@ function createPlayerHud(player, frame){
   let next=$(".player-next-ep-btn",player);
   if(!next){ next=document.createElement("button"); next.type="button"; next.className="player-next-ep-btn"; next.tabIndex=0; next.hidden=true; next.addEventListener("click",()=>playFollowingEpisode()); player.append(next); }
   const info=currentPlayerContext?.next;
-  next.textContent=info ? `▶ Siguiente capítulo · ${info.season}x${info.episode}` : "";
+  next.textContent=info ? `▶ Siguiente capítulo · T${info.season} E${info.episode}` : "";
   if(!info) next.hidden=true;
   if (!isTvMode || $(".player-hud", player)) return;
   subtitlesEnabled = false;
@@ -1745,16 +1747,32 @@ window.addEventListener("message", event => {
     showPlayerHud();
   }
   else if (type === "cinenova-player-time") updateNextEpisodeButton(event.data?.currentTime, event.data?.duration);
+  else if (type === "cinenova-player-ended") showNextEpisodeOnEnded();
+  else if (type === "cinenova-next-episode"){
+    const frame = $(".player-frame.player-fullscreen iframe") || $(".player-frame iframe");
+    if (frame && event.source === frame.contentWindow) playFollowingEpisode();
+  }
   else if (type === "cinenova-player-subtitle-focus") { showPlayerHud(); $(".player-frame.player-fullscreen .player-cc-btn")?.focus({preventScroll:true}); }
   else if (type === "cinenova-player-activity") showPlayerHud();
   else if (type === "cinenova-player-back-confirmation") toast("Presiona Atrás otra vez para salir");
 });
+function playerOwnsNextEpisodeUI(button){
+  const player = button?.closest(".player-frame") || $(".player-frame.player-fullscreen");
+  return player?.dataset.gatewayPlayer === "1";
+}
 function updateNextEpisodeButton(currentTime, duration){
   const button = $(".player-next-ep-btn");
   if (!button) return;
+  if (playerOwnsNextEpisodeUI(button)){ button.hidden = true; return; }
   const time = Number(currentTime), total = Number(duration);
-  const show = Boolean(currentPlayerContext?.next) && Number.isFinite(time) && Number.isFinite(total) && total > 300 && time > 0 && total - time <= 90;
+  const show = Boolean(currentPlayerContext?.next) && Number.isFinite(time) && Number.isFinite(total) && total > 300 && time > 0 && total - time <= 75;
   button.hidden = !show;
+}
+function showNextEpisodeOnEnded(){
+  const button = $(".player-next-ep-btn");
+  if (!button || playerOwnsNextEpisodeUI(button) || !currentPlayerContext?.next) return;
+  button.hidden = false;
+  showPlayerHud();
 }
 async function playFollowingEpisode(){
   const next=currentPlayerContext?.next, series=currentDetailContext;
@@ -1856,13 +1874,14 @@ function handlePlayerHudKey(key, player, event){
   if (nextBtn?.contains(focused)){
     event?.preventDefault(); event?.stopImmediatePropagation(); showPlayerHud();
     if (key === "Enter") { nextBtn.click(); return true; }
-    if (key === "ArrowLeft" || key === "ArrowRight") { $(".player-cc-btn", hud)?.focus({preventScroll:true}); return true; }
+    if (key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp") { $(".player-cc-btn", hud)?.focus({preventScroll:true}); return true; }
     return true;
   }
   if (!hud?.contains(focused)) return false;
   const frame = $("iframe", player);
   event?.preventDefault(); event?.stopImmediatePropagation(); showPlayerHud();
   if (key === "Enter") { focused.click(); return true; }
+  if (key === "ArrowDown" && nextBtn) { nextBtn.focus({preventScroll:true}); return true; }
   if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(key)) {
     frame?.focus({preventScroll:true}); frame?.contentWindow?.postMessage({type:"cinenova-player-key",key}, "*"); return true;
   }
@@ -1897,8 +1916,8 @@ async function person(id){
   catch(e){ if (t === routeToken) notFound(); return; }
   if (!p.biography){ try{ p.biography = (await api(`/person/${id}`, {language:"en-US"})).biography; }catch(e){} }
   if (t !== routeToken) return;
-  document.title = p.name + " — CINENOVA";
-  setSeo(`${p.name} — CINENOVA`, p.biography || `Biografía y películas de ${p.name}.`, `/persona/${encodeURIComponent(id)}`);
+  document.title = p.name + " — NOVAPELIS";
+  setSeo(`${p.name} — NOVAPELIS`, p.biography || `Biografía y películas de ${p.name}.`, `/persona/${encodeURIComponent(id)}`);
   const seen = new Set();
   const credits = [...(p.combined_credits?.cast || []), ...(p.combined_credits?.crew || [])]
     .filter(c => c.poster_path && (!kidsModeEnabled || isChildCatalogItem(c, c.media_type)) && !seen.has(c.media_type + c.id) && seen.add(c.media_type + c.id))
@@ -1947,22 +1966,22 @@ function toggleFav(type, id){
   return i < 0;
 }
 function myList(){
-  document.title = "Mi lista — CINENOVA";
-  setSeo("Mi lista — CINENOVA", "Tu colección personal de películas y series guardadas.", "/mi-lista", null, "noindex, follow");
+  document.title = "Mi lista — NOVAPELIS";
+  setSeo("Mi lista — NOVAPELIS", "Tu colección personal de películas y series guardadas.", "/mi-lista", null, "noindex, follow");
   const l = kidsModeEnabled ? favs().filter(x => isChildCatalogItem(x, x.type)) : favs();
   app.innerHTML = `<div class="page"><h1>Mi lista</h1>${l.length ? `<div class="grid">${l.map(x => card(x, x.type)).join("")}</div>` : `<p class="muted">Todavía no agregaste nada. Usá el botón “+ Mi lista” en cualquier película o serie.</p>`}</div>`;
 }
 function notFound(){ app.innerHTML = `<div class="page"><h1>No encontrado</h1><p class="muted">Esta página no existe. <a href="#/" style="color:var(--accent)">Volver al inicio</a></p></div>`; }
 
 const LEGAL_PAGES = {
-  terminos:["Términos de uso", "CINENOVA facilita la consulta de fichas y metadatos de obras audiovisuales. El uso del sitio debe respetar la legislación aplicable y los derechos de terceros. Los enlaces a servicios externos se ofrecen tal como están y cada proveedor establece sus propias condiciones."],
-  privacidad:["Privacidad", "CINENOVA utiliza almacenamiento local del navegador para preferencias como la lista personal. Las solicitudes de metadatos se realizan a TMDB y los enlaces externos pueden aplicar sus propias políticas. No ingreses información sensible en el sitio."],
-  dmca:["DMCA / Aviso legal", "CINENOVA funciona como indexador de metadatos y enlaces externos; no aloja archivos audiovisuales. Los derechos sobre obras y marcas pertenecen a sus titulares. Si representas a un titular y deseas informar sobre una referencia, incluye la obra, URL afectada, acreditación de titularidad y un medio de contacto verificable."],
+  terminos:["Términos de uso", "NOVAPELIS facilita la consulta de fichas y metadatos de obras audiovisuales. El uso del sitio debe respetar la legislación aplicable y los derechos de terceros. Los enlaces a servicios externos se ofrecen tal como están y cada proveedor establece sus propias condiciones."],
+  privacidad:["Privacidad", "NOVAPELIS utiliza almacenamiento local del navegador para preferencias como la lista personal. Las solicitudes de metadatos se realizan a TMDB y los enlaces externos pueden aplicar sus propias políticas. No ingreses información sensible en el sitio."],
+  dmca:["DMCA / Aviso legal", "NOVAPELIS funciona como indexador de metadatos y enlaces externos; no aloja archivos audiovisuales. Los derechos sobre obras y marcas pertenecen a sus titulares. Si representas a un titular y deseas informar sobre una referencia, incluye la obra, URL afectada, acreditación de titularidad y un medio de contacto verificable."],
   contacto:["Contacto", "Para consultas sobre fichas o avisos de derechos, incluye la URL afectada, una descripción clara de tu solicitud y un medio de contacto verificable. Esta versión no publica una dirección de correo ni almacena mensajes; evita incluir información sensible en el sitio."]
 };
 function legalPage(key){
   const [title, copy] = LEGAL_PAGES[key];
-  setSeo(`${title} — CINENOVA`, copy, `/${key}`);
+  setSeo(`${title} — NOVAPELIS`, copy, `/${key}`);
   app.innerHTML = `<article class="page legal-page"><h1>${esc(title)}</h1><p>${esc(copy)}</p><p>Este sitio no almacena ningún archivo en su servidor. Todo el contenido es proporcionado por terceros no afiliados.</p><a class="btn ghost" href="#/">Volver al inicio</a></article>`;
 }
 
@@ -2380,13 +2399,6 @@ window.addEventListener("keydown", e => {
       }
     }
   }
-  if (e.key === "ArrowUp" && current.matches(".scroller .card")){
-    const rows = $$("section.row"), row = current.closest("section.row");
-    if (row && rows[0] === row){
-      const firstAction = $(".hero [data-hero-action='watch']");
-      if (firstAction){ e.preventDefault(); firstAction.focus({preventScroll:true}); window.scrollTo({top:0,behavior:"smooth"}); return; }
-    }
-  }
   if (e.key === "ArrowDown" && current.closest(".dinfo .actions")){
     const season = $("#playSeason");
     const episode = $(".episode-list .episode-card, .episode-grid .episode-card");
@@ -2400,13 +2412,45 @@ window.addEventListener("keydown", e => {
     }
   }
   const scroller = current.closest(".scroller");
-  if (current.matches(".card") && scroller && (e.key === "ArrowLeft" || e.key === "ArrowRight")){
-    const cards = $$(".card", scroller).filter(el => !el.hidden && el.getClientRects().length);
-    const at = cards.indexOf(current), next = cards[at + (e.key === "ArrowLeft" ? -1 : 1)];
-    e.preventDefault();
-    if (next){ next.focus({preventScroll:true}); next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"smooth"}); }
-    else if (e.key === "ArrowLeft" && at === 0) $("#tvSidebar [data-r].active")?.focus({preventScroll:true});
-    return;
+  if (current.matches(".scroller .card") && scroller){
+    const cards = $$("a.card", scroller).filter(el => !el.hidden && el.getClientRects().length);
+    const at = cards.indexOf(current);
+    if (at >= 0){
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight"){
+        const next = cards[at + (e.key === "ArrowLeft" ? -1 : 1)];
+        e.preventDefault();
+        if (next){ next.focus({preventScroll:true}); next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"smooth"}); }
+        else if (e.key === "ArrowLeft" && at === 0) focusTvSidebar();
+        return;
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown"){
+        e.preventDefault();
+        const row = current.closest("section.row, section.block");
+        const rows = $$("#app section.row, #app section.block")
+          .filter(sec => sec.querySelector(".scroller a.card") && sec.getClientRects().length);
+        const rowIndex = rows.indexOf(row);
+        const targetRow = rowIndex >= 0 ? rows[rowIndex + (e.key === "ArrowUp" ? -1 : 1)] : null;
+        if (targetRow){
+          const currentRect = current.getBoundingClientRect();
+          const currentCenter = currentRect.left + currentRect.width / 2;
+          const targetCards = $$(".scroller a.card", targetRow).filter(el => !el.hidden && el.getClientRects().length);
+          let best = null, bestDist = Infinity;
+          targetCards.forEach(el => {
+            const rect = el.getBoundingClientRect();
+            const dist = Math.abs(rect.left + rect.width / 2 - currentCenter);
+            if (dist < bestDist){ bestDist = dist; best = el; }
+          });
+          if (best){
+            best.focus({preventScroll:true});
+            best.scrollIntoView({block:"nearest",inline:"nearest",behavior:"smooth"});
+          }
+        } else if (e.key === "ArrowUp"){
+          const firstAction = $(".hero [data-hero-action='watch']");
+          if (firstAction){ firstAction.focus({preventScroll:true}); window.scrollTo({top:0,behavior:"smooth"}); }
+        }
+        return;
+      }
+    }
   }
   const rowLink = current.closest(".rhead")?.querySelector("a");
   if (e.key === "ArrowDown" && rowLink === current){
@@ -2421,7 +2465,7 @@ window.addEventListener("keydown", e => {
   }
   const directions = {ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]};
   const [dx,dy] = directions[e.key];
-  const focusables = $$('a[href],button:not(:disabled):not(.arr),select:not(:disabled),input:not(:disabled),[tabindex="0"]:not(.arr)')
+  const focusables = $$('#app a[href],#app button:not(:disabled):not(.arr),#app select:not(:disabled),#app input:not(:disabled),#app [tabindex="0"]:not(.arr)')
     .filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
   if (!focusables.includes(current)){ focusables[0]?.focus(); return; }
   const from = current.getBoundingClientRect(), fx = from.left + from.width/2, fy = from.top + from.height/2;

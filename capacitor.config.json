@@ -1,6 +1,6 @@
 {
   "appId": "com.nova.cinenova",
-  "appName": "CINENOVA",
+  "appName": "NOVAPELIS",
   "webDir": "web",
   "android": {
     "path": "android-capacitor",

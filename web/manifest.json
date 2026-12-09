@@ -1,6 +1,6 @@
 {
-  "name": "CINENOVA",
-  "short_name": "CINENOVA",
+  "name": "NOVAPELIS",
+  "short_name": "NOVAPELIS",
   "description": "Catálogo de películas y series, tendencias, búsqueda y fichas con metadatos de TMDB.",
   "lang": "es-MX",
   "start_url": "./#/",

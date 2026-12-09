@@ -67,6 +67,7 @@ function setSeo(title, description, path = "/", schema = null, robots = "index, 
   const ld = $("#structuredData"); if (ld) ld.textContent = JSON.stringify(schema || {"@context":"https://schema.org","@type":"WebSite",name:"NOVAPELIS",url:location.origin,description, potentialAction:{"@type":"SearchAction",target:location.origin+"/#/buscar?q={search_term_string}","query-input":"required name=search_term_string"}});
 }
 let isTvMode = false;
+let tvSkipHeroAutoFocusUntil = 0;
 let nativeDpadTvMode = false;
 let lastPlaybackTrigger = null;
 let suppressPlayerNativeFullscreenExit = false;
@@ -511,6 +512,7 @@ function playOfflineDownload(item){
   exit.setAttribute("aria-label", "Salir del reproductor");
   exit.addEventListener("click", exitPlayerFullscreen);
   hud.append(exit); player.append(video, hud); document.body.append(player);
+  document.body.classList.add("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(true);
   try { video.play?.().catch?.(() => {}); } catch(e) {}
   requestAnimationFrame(() => video.focus({preventScroll:true}));
@@ -931,7 +933,7 @@ function renderHero(items){
   };
   show(0);
   startTimer();
-  if (isTvMode) requestAnimationFrame(() => $("#hc .actions a.btn")?.focus({preventScroll:true}));
+  if (isTvMode && Date.now() >= tvSkipHeroAutoFocusUntil) requestAnimationFrame(() => $("#hc .actions a.btn")?.focus({preventScroll:true}));
   hero.addEventListener("click", e => {
     const dot = e.target.closest("[data-slide]"), step = e.target.closest("[data-hero-step]");
     if (!dot && !step) return;
@@ -993,7 +995,7 @@ function catalogPage(forcedType, q){
   if (yr) active.push([yr, link({year:""})]);
   if (sortKey !== "popular") active.push([SORT_OPTIONS[type].find(x => x[0] === sortKey)?.[1] || sortKey, link({sort:""})]);
   app.innerHTML = `<div class="page catalog-page">
-    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"}, {label}]) : ""}
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"}, {label}], {static:isTvMode}) : ""}
     <div class="catalog-head"><div><h1>${esc(title)}</h1><p class="catalog-count muted" id="catalogCount">Cargando títulos…</p></div>
       <div class="tabs catalog-type-tabs"><a class="chip ${type === "movie" ? "on" : ""}" href="${catalogHref("movie", {})}">Películas</a><a class="chip ${type === "tv" ? "on" : ""}" href="${catalogHref("tv", {})}">Series</a></div></div>
     <div class="filters catalog-filters">
@@ -1034,7 +1036,7 @@ function trending(q){
   setSeo(`Tendencias ${winLabel} — NOVAPELIS`, "Consulta las películas y series más populares del momento.", "/tendencias");
   const link = (time, tipo) => `#/tendencias?time=${time}&tipo=${tipo}`;
   app.innerHTML = `<div class="page catalog-page">
-    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"}, {label:"Tendencias"}]) : ""}
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"}, {label:"Tendencias"}], {static:isTvMode}) : ""}
     <div class="catalog-head"><div><h1>Tendencias ${win === "week" ? "semanales" : "de hoy"}</h1><p class="catalog-count muted" id="catalogCount">Cargando títulos…</p></div></div>
     <div class="tabs"><a class="chip ${win === "day" ? "on" : ""}" href="${link("day", mediaParam)}">Hoy</a><a class="chip ${win === "week" ? "on" : ""}" href="${link("week", mediaParam)}">Semanal</a></div>
     <div class="tabs"><a class="chip ${mediaParam === "todas" ? "on" : ""}" href="${link(win, "todas")}">Todos</a><a class="chip ${mediaParam === "pelicula" ? "on" : ""}" href="${link(win, "pelicula")}">Películas</a><a class="chip ${mediaParam === "serie" ? "on" : ""}" href="${link(win, "serie")}">Series</a></div>
@@ -1051,7 +1053,7 @@ function kidsCatalogPage(){
   setSeo("Infantil — NOVAPELIS", "Películas y series aptas para toda la familia, con clasificación familiar verificada.", "/lista/infantiles");
   const tabs = `<div class="tabs">${L.tabs.map(x => `<a class="chip ${x === "infantiles" ? "on" : ""}" href="#/lista/${x}">${esc(LISTS[x].t)}</a>`).join("")}</div>`;
   app.innerHTML = `<div class="page catalog-page">
-    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Infantil"}]) : ""}
+    ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Infantil"}], {static:isTvMode}) : ""}
     <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Solo contenido familiar: películas y series con clasificación PG o inferior.</p></div></div>
     ${tabs}
     <section class="block kids-block"><div class="rhead"><h2>Películas</h2><span id="kidsMovieCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsMoviesGrid"></div></section>
@@ -1086,7 +1088,7 @@ function search(q){
   const quickLinks = kidsModeEnabled ? [["Películas infantiles","#/explorar?tipo=pelicula&genre=family"],["Series infantiles","#/explorar?tipo=serie&genre=kids"],["Animación","#/explorar?tipo=pelicula&genre=animation"]] : [["Tendencias","#/tendencias"],["Acción","#/explorar?tipo=pelicula&genre=action"],["Anime","#/explorar?tipo=serie&genre=animation"],["Ciencia ficción","#/explorar?tipo=pelicula&genre=science-fiction"],["Comedia","#/explorar?tipo=pelicula&genre=comedy"],["Terror","#/explorar?tipo=pelicula&genre=horror"],["Doramas","#/explorar?tipo=serie&original_language=ko"]];
   document.title = `Buscar: ${query} — NOVAPELIS`;
   setSeo(query ? `Buscar: ${query} — NOVAPELIS` : "Buscar — NOVAPELIS", query ? `Resultados de búsqueda para ${query} en NOVAPELIS.` : "Busca películas, series y personas.", "/buscar", null, "noindex, follow");
-  const form = `<form class="search-page-form" id="searchForm"><input id="searchQuery" type="search" value="${esc(query)}" ${isTvMode ? "readonly" : ""} placeholder="Buscar películas, series o actores" aria-label="Buscar películas, series o actores"><button class="btn primary" type="submit">Buscar</button></form>`;
+  const form = `<form class="search-page-form" id="searchForm" autocomplete="off"><input id="searchQuery" type="search" value="${esc(query)}" ${isTvMode ? "readonly" : ""} placeholder="Buscar películas, series o actores" aria-label="Buscar películas, series o actores"><button type="button" class="btn ghost search-clear" data-search-clear aria-label="Limpiar búsqueda">✕ Limpiar</button><button class="btn primary" type="submit">Buscar</button></form>`;
   if (!query){
     app.innerHTML = `<div class="page search-page"><h1>Buscar</h1>${form}<p class="muted">Escribí un título${kidsModeEnabled ? " infantil o familiar" : ", una serie o el nombre de un actor"}.</p><nav class="search-quick-links" aria-label="Búsquedas rápidas">${quickLinks.map(([label,href])=>`<a class="chip" href="${href}">${label}</a>`).join("")}</nav></div>`;
     bindSearchForm();
@@ -1108,6 +1110,14 @@ function bindSearchForm(){
   if (input && isTvMode) input.addEventListener("click", () => {
     if (!input.readOnly) return;
     input.readOnly = false; input.blur(); input.focus();
+  });
+  $("[data-search-clear]")?.addEventListener("click", () => {
+    const current = $("#searchQuery");
+    if (location.hash === "#/buscar" || location.hash === "#/buscar?"){
+      if (current){ current.value = ""; current.readOnly = false; current.focus({preventScroll:true}); }
+      return;
+    }
+    location.hash = "#/buscar";
   });
   $("#searchForm")?.addEventListener("submit", e => {
     e.preventDefault();
@@ -1181,6 +1191,7 @@ async function detail(type, id, options = {}){
   if (currentParts[1] !== expectedSlug) history.replaceState(null,"",`/#/${publicType(type)}/${expectedSlug}`);
   const overlayPlayback = isNativeApp() || isTvMode;
   const tvApp = isNativeApp() && isTvMode;
+  const tvDetail = Boolean(isTvMode);
   document.title = title + " — NOVAPELIS";
   const canonicalPath = `/${type === "tv" ? "serie" : "pelicula"}/${id}`;
   setSeo(`${title} — NOVAPELIS`, d.overview || `${title}: ficha, reparto, tráiler y más información.`, canonicalPath, {"@context":"https://schema.org","@type":type === "tv" ? "TVSeries" : "Movie",name:title,description:d.overview || "",image:img(d.poster_path,"w500"),datePublished:d.release_date || d.first_air_date,aggregateRating:d.vote_average ? {"@type":"AggregateRating",ratingValue:d.vote_average,ratingCount:d.vote_count} : undefined});
@@ -1205,7 +1216,7 @@ async function detail(type, id, options = {}){
     (d.created_by || []).forEach(c => crewBits.push(`<a href="#/person/${c.id}"><b>${esc(c.name)}</b><span>Creación</span></a>`));
   }
   const cast = (d.credits?.cast || []).slice(0, 24).map(p => personCard(p)).join("");
-  const defaultOverlayTab = cast ? "reparto" : "similares";
+  const defaultOverlayTab = tvDetail ? "similares" : (cast ? "reparto" : "similares");
   const vids = (d.videos?.results || []).filter(v => v.site === "YouTube").slice(0, 12)
     .map(v => `<div class="vcard" role="button" tabindex="0" data-act="video" data-key="${esc(v.key)}"><div class="vthumb"><img loading="lazy" src="https://i.ytimg.com/vi/${esc(v.key)}/hqdefault.jpg" alt=""></div><div class="ctitle">${esc(v.name)}</div><div class="cmeta">${esc(v.type)}</div></div>`).join("");
   const kidFilter = x => x.poster_path && (!kidsModeEnabled || isChildCatalogItem(x, type));
@@ -1259,20 +1270,20 @@ async function detail(type, id, options = {}){
           <button class="btn ghost ${fav ? "fav-on" : ""}" data-act="fav" data-type="${type}" data-id="${d.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
           ${tvApp ? "" : '<button class="btn ghost" data-act="share">↗ Compartir</button>'}
         </div>
-        ${crewBits.length && !tvApp ? `<div class="crew">${crewBits.join("")}</div>` : ""}
+        ${crewBits.length && !tvDetail ? `<div class="crew">${crewBits.join("")}</div>` : ""}
       </div>
     </div>
   </section>
   ${overlayPlayback && type === "tv" ? episodeBrowserHTML : ""}
   <nav class="detail-tabs" role="tablist" aria-label="Secciones del título">
-    ${(overlayPlayback ? [["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]] : [["ver","Ver"],["reparto","Reparto"],["detalles","Detalles"],["similares","Similares"],["trailer","Tráiler"]]).map(([key,label], i) => { const active = overlayPlayback ? key === defaultOverlayTab : i === 0; return `<button class="detail-tab ${active ? "active" : ""}" role="tab" aria-selected="${active}" data-detail-tab="${key}">${label}</button>`; }).join("")}
+    ${(overlayPlayback ? (tvDetail ? [["similares","Similares"]] : [["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]]) : [["ver","Ver"],["reparto","Reparto"],["detalles","Detalles"],["similares","Similares"],["trailer","Tráiler"]]).map(([key,label], i) => { const active = overlayPlayback ? key === defaultOverlayTab : i === 0; return `<button class="detail-tab ${active ? "active" : ""}" role="tab" aria-selected="${active}" data-detail-tab="${key}">${label}</button>`; }).join("")}
   </nav>
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-ver" role="tabpanel">
     <h2 class="player-title">Ver ahora: ${esc(title)}</h2>
     ${type === "tv" ? episodeBrowserHTML : ""}
     ${futureRelease ? '<p class="future-detail-note">Este título todavía no está disponible para reproducir.</p>' : `<div class="player-frame player-poster-frame" id="player-${d.id}" style="--player-poster:url('${img(d.backdrop_path || d.poster_path, "original")}')"><iframe src="about:blank" title="Reproductor de video" tabindex="0" width="100%" height="100%" frameBorder="0" allowFullScreen allow="autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback" referrerPolicy="origin"></iframe><button type="button" class="player-poster-play" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}" aria-label="Reproducir ${esc(title)}">▶</button></div>`}
   </section>`}
-  <section class="detail-panel" id="panel-reparto" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "reparto" ? "" : "hidden"}>${staticRow("Reparto", cast)}${tvApp && crewBits.length ? `<section class="block"><h2>${type === "movie" ? "Dirección y guion" : "Creación"}</h2><div class="crew">${crewBits.join("")}</div></section>` : ""}</section>
+  ${tvDetail ? "" : `<section class="detail-panel" id="panel-reparto" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "reparto" ? "" : "hidden"}>${staticRow("Reparto", cast)}${tvApp && crewBits.length ? `<section class="block"><h2>${type === "movie" ? "Dirección y guion" : "Creación"}</h2><div class="crew">${crewBits.join("")}</div></section>` : ""}</section>`}
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-detalles" role="tabpanel" hidden>
     <section class="block"><h2>Información</h2><div class="info">${info}</div>${kws.length ? `<div style="margin-top:18px"><b class="muted" style="font-size:12px;text-transform:uppercase;letter-spacing:1px">Palabras clave</b><div class="kw">${kws.map(k => `<span>${esc(k.name)}</span>`).join("")}</div></div>` : ""}</section>
   </section>`}
@@ -1478,6 +1489,7 @@ function destroyPlayerHls(player){
 }
 function removeAppPlayerOverlays(){
   $$(".app-player-overlay").forEach(player => { destroyPlayerHls(player); player.remove(); });
+  document.body.classList.remove("player-open");
 }
 function createLiveLoadingOverlay(title){
   removeAppPlayerOverlays();
@@ -1490,6 +1502,7 @@ function createLiveLoadingOverlay(title){
   loader.className = "player-loader"; loader.setAttribute("aria-live", "polite");
   loader.innerHTML = '<div class="spinner"></div><span>Cargando película...</span>';
   player.append(loader); document.body.append(player);
+  document.body.classList.add("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(true);
   requestAnimationFrame(() => player.focus({preventScroll:true}));
   return player;
@@ -1502,6 +1515,7 @@ async function startLivePlayback(id, type, season, episode, metadata, title, tri
   const cleanup = () => {
     document.removeEventListener("keydown", onKey, true);
     player.remove();
+    document.body.classList.remove("player-open");
     if (window.__cinenovaCancelLiveLoading === cancel) window.__cinenovaCancelLiveLoading = null;
   };
   const finish = () => { if (settled) return false; settled = true; cleanup(); return true; };
@@ -1552,6 +1566,7 @@ function playLocalLiveStream(url, title){
   exit.setAttribute("aria-label", "Salir del reproductor");
   exit.addEventListener("click", () => window.cinenovaExitPlayerFullscreen?.());
   hud.append(exit); player.append(video, hud); document.body.append(player);
+  document.body.classList.add("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(true);
   const Hls = window.Hls;
   if (Hls && typeof Hls === "function" && Hls.isSupported?.()){
@@ -1623,6 +1638,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     frame.addEventListener("load", () => { schedulePlayerLoaderRemoval(loader); sendPlayerContext(frame); focusPlayerFrame(frame, true); showPlayerHud(); }, {once:true});
     frame.addEventListener("error", () => { playerDebugErrors.push("Error al cargar el iframe: " + src); schedulePlayerLoaderRemoval(loader); showPlayerDebugInfo(player, src); }, {once:true});
     frame.src = src; player.append(loader, frame); createPlayerHud(player, frame); document.body.append(player);
+    document.body.classList.add("player-open");
     window.CinenovaTvRemote?.setPlayerFullscreen(true); requestAnimationFrame(() => frame.focus({preventScroll:true})); return;
   }
   const player = document.getElementById(`player-${id}`), frame = player?.querySelector("iframe");
@@ -1646,6 +1662,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   player.scrollIntoView({behavior:"smooth", block:"start"});
   if (isTvMode){
     player.classList.add("player-fullscreen");
+    document.body.classList.add("player-open");
     createPlayerHud(player, frame);
     showPlayerHud();
     window.CinenovaTvRemote?.setPlayerFullscreen(true);
@@ -1731,6 +1748,7 @@ window.cinenovaExitPlayerFullscreen = () => {
   $$(".app-player-overlay").forEach(player => { destroyPlayerHls(player); $$("video", player).forEach(video => { try{ video.pause(); video.removeAttribute("src"); video.load(); }catch(e){} }); const loader=$(".player-loader",player); if(loader){ clearTimeout(loader._debugTimer); removePlayerLoader(loader); } $("#playerDebugInfo",player)?.remove(); player.remove(); });
   frame?.blur();
   document.body.classList.remove("gateway-player-active");
+  document.body.classList.remove("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(false);
   if (isTvMode) requestAnimationFrame(() => {
     const target = lastPlaybackTrigger?.isConnected ? lastPlaybackTrigger : $("[data-act='play-detail']") || $(".episode-card");
@@ -2188,6 +2206,38 @@ function focusTvSidebar(){
   target?.focus({preventScroll:true});
   return Boolean(target);
 }
+let tvContentFocusToken = 0;
+function focusFirstTvContent(options = {}){
+  const token = ++tvContentFocusToken;
+  const wantSearch = options.search === true;
+  if (!wantSearch) tvSkipHeroAutoFocusUntil = Date.now() + 5000;
+  const attempt = n => {
+    if (token !== tvContentFocusToken || !isTvMode) return;
+    if (wantSearch){
+      const input = $("#searchQuery");
+      if (input && input.getClientRects().length){
+        try { input.readOnly = false; } catch(e){}
+        input.focus({preventScroll:true});
+        input.scrollIntoView({block:"center",behavior:"smooth"});
+        return;
+      }
+    } else {
+      const primary = $("#app [data-act='play-detail'], #app [data-act='episode-view-play']");
+      const card = $("#app .scroller a.card, #app .grid a.card");
+      const fallback = $("#app .dhero .dinfo .actions .btn, #app .hero [data-hero-action='watch'], #app .catalog-head a");
+      const target = primary && primary.getClientRects().length ? primary
+        : card && card.getClientRects().length ? card
+        : (n >= 36 ? fallback : null);
+      if (target && target.getClientRects().length){
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"smooth"});
+        return;
+      }
+    }
+    if (n < 40) setTimeout(() => attempt(n + 1), 90);
+  };
+  requestAnimationFrame(() => attempt(0));
+}
 const suppressFullscreenSpace = e => {
   const player = $(".player-frame.player-fullscreen");
   if (!player || !(e.key === " " || e.code === "Space")) return;
@@ -2234,13 +2284,19 @@ window.addEventListener("keydown", e => {
     }).filter(v => v.score > 4).sort((a,b)=>a.score-b.score)[0];
     (candidate?.el || items[0] || $("#mclose"))?.focus({preventScroll:true}); return;
   }
-  if (isTvMode && e.target.matches("#searchQuery") && e.key === "Enter" && e.target.readOnly){
+  if (isTvMode && e.target.matches("#searchQuery") && (e.key === "Enter" || e.key === "OK") && e.target.readOnly){
     e.preventDefault();
     if(e.target.value.trim()){ e.target.form?.requestSubmit(); return; }
     e.target.readOnly = false; e.target.blur(); e.target.focus(); e.target.select(); return;
   }
   if (isTvMode && e.target.matches("#searchQuery") && e.target.readOnly && e.key === "ArrowLeft"){
     e.preventDefault(); $("#tvSidebar [data-r='buscar']")?.focus({preventScroll:true}); return;
+  }
+  if (isTvMode && e.target.matches("#searchQuery") && e.target.readOnly && e.key === "ArrowRight"){
+    e.preventDefault(); ($("[data-search-clear]") || $("#searchForm button[type='submit']"))?.focus({preventScroll:true}); return;
+  }
+  if (isTvMode && e.target.matches("[data-search-clear],#searchForm button[type='submit']") && e.key === "ArrowUp"){
+    e.preventDefault(); $("#searchQuery")?.focus({preventScroll:true}); return;
   }
   if (isTvMode && e.target.matches("#searchQuery") && e.key === "ArrowDown"){
     const first = $("#grid .card"); if (first){ e.preventDefault(); first.focus({preventScroll:true}); first.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"}); return; }
@@ -2266,6 +2322,15 @@ window.addEventListener("keydown", e => {
   const playerOverlay = $(".player-frame.player-fullscreen");
   if (playerOverlay && handlePlayerHudKey(e.key, playerOverlay, e)) return;
   if (playerOverlay && handleFullscreenPlayerKey(e.key, playerOverlay, e)) return;
+  const sideMenuActive = document.activeElement?.closest?.("#tvSidebar");
+  if (isTvMode && !editing && (e.key === "Enter" || e.key === "OK") && sideMenuActive){
+    const item = document.activeElement;
+    if (item?.matches?.("a[data-r]")){
+      const wantSearch = item.dataset.r === "buscar";
+      setTimeout(() => focusFirstTvContent({ search: wantSearch }), 30);
+      return;
+    }
+  }
   if (!isTvMode || editing || !e.key.startsWith("Arrow")) return;
   const current = document.activeElement;
   const playerOverlayFallback = $(".player-frame.player-fullscreen");
@@ -2279,9 +2344,8 @@ window.addEventListener("keydown", e => {
       return;
     }
     if (e.key === "ArrowRight"){
-      const mainItems = $$("#app a[href],#app button:not(:disabled),#app select:not(:disabled),#app input:not(:disabled)")
-        .filter(el => el.getClientRects().length && !el.closest("[hidden]"));
-      if (mainItems[0]){ e.preventDefault(); mainItems[0].focus({preventScroll:true}); mainItems[0].scrollIntoView({block:"nearest",inline:"nearest"}); }
+      e.preventDefault();
+      focusFirstTvContent({ search: current.dataset.r === "buscar" });
       return;
     }
     return;
@@ -2408,6 +2472,17 @@ window.addEventListener("keydown", e => {
       const focusTarget = season || episode.querySelector(".episode-link, button:not(:disabled), [tabindex='0']") || episode;
       focusTarget.focus({preventScroll:true});
       focusTarget.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"});
+      return;
+    }
+  }
+  if (e.key === "ArrowUp" && current.matches(".detail-panel .scroller .card")){
+    const season = $("#playSeason");
+    const action = $(".dinfo .actions [data-act='play-detail'], .dinfo .actions .btn.primary, .dinfo .actions button:not(:disabled), .dinfo .actions a.btn");
+    const target = season || action;
+    if (target){
+      e.preventDefault();
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"center",inline:"nearest",behavior:"smooth"});
       return;
     }
   }

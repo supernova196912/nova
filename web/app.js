@@ -18,6 +18,7 @@ let API_BASE_URL = location.origin;
 const VIDEO_GATEWAY_DEFAULT = "https://vg-core.novapelis.workers.dev";
 const GATEWAY_URL_KEY = "cinenova_video_gateway_url";
 const REMOTE_GATEWAY_CONFIG_KEY = "cinenova_remote_config_url";
+const PLAYER_SOURCE_KEY = "cinenova_player_source";
 let VIDEO_GATEWAY_URL = VIDEO_GATEWAY_DEFAULT;
 let REGION = CONFIG.REGION;
 const GENRES = { movie:{}, tv:{} };
@@ -170,6 +171,8 @@ function gatewayEmbedSrc(type, id, season, episode){
   const u = new URL(base + path, location.href);
   // nova dibuja el único selector de servidores (dentro del reproductor).
   u.searchParams.set("embed", "1");
+  const preferredSource = String(store.get(PLAYER_SOURCE_KEY, "") || "");
+  if (preferredSource) u.searchParams.set("candidateId", preferredSource);
   if (isTvMode) u.searchParams.set("cn_tv", "1");
   else if (isNativeApp()) u.searchParams.set("cn_app", "1");
   return u.href;
@@ -1252,8 +1255,10 @@ async function detail(type, id, options = {}){
         <div><h3>Episodios</h3><p id="episodeSeasonLabel">Temporada ${initialSeasonNumber} · Elegí un capítulo para reproducir.</p></div>
       </div><div class="episode-list" id="episodeList" aria-live="polite"></div></section>` : "";
 
-  const genreChips = (d.genres || []).map(g => `<span class="chip genre-chip">${esc(g.name)}</span>`).join("");
+  const plainDetailMeta = Boolean(tvDetail);
+  const genreChips = (d.genres || []).map(g => plainDetailMeta ? `<span class="detail-plain-meta">${esc(g.name)}</span>` : `<span class="chip genre-chip">${esc(g.name)}</span>`).join("");
   const networkChips = type === "tv" ? (d.networks || []).map(n => {
+    if (plainDetailMeta) return `<span class="detail-plain-meta">${esc(n.name)}</span>`;
     const slug = CATALOG_NETWORKS.slugFor(n.id);
     return slug ? `<a class="chip" href="${catalogHref("tv", {network:slug})}">${esc(n.name)}</a>` : `<span class="chip">${esc(n.name)}</span>`;
   }).join("") : "";
@@ -1267,11 +1272,12 @@ async function detail(type, id, options = {}){
         <h1>${esc(title)}</h1>
         ${otitle && otitle !== title ? `<div class="otitle">${esc(otitle)}</div>` : ""}
         <div class="facts">${facts}</div>
-        <div class="chips">${genreChips}${networkChips}</div>
+        <div class="chips${plainDetailMeta ? " detail-meta-plain" : ""}">${genreChips}${networkChips}</div>
         ${d.tagline ? `<p class="tagline">“${esc(d.tagline)}”</p>` : ""}
         <p class="overview">${esc(d.overview || "Sin sinopsis disponible.")}</p>
         <div class="actions">
           ${futureRelease ? '<span class="btn primary future-cta" role="status">Próximamente</span>' : `<button class="btn primary" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}">▶ Reproducir</button>`}
+          ${tvDetail && trailer ? `<button class="btn ghost" type="button" data-act="trailer" data-key="${esc(trailer.key)}" data-type="${type}" data-id="${d.id}">▶ Tráiler</button>` : ""}
           ${canUseOfflineDownloads() ? offlineDownloadButton({tmdbId:d.id, mediaType:type, title, posterPath:d.poster_path || ""}) : ""}
           <button class="btn ghost ${fav ? "fav-on" : ""}" data-act="fav" data-type="${type}" data-id="${d.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
           ${tvApp ? "" : '<button class="btn ghost" data-act="share">↗ Compartir</button>'}
@@ -1423,14 +1429,14 @@ function filterEpisodeCards(query){
 function makePlayerContext(type,season,episode,metadata={}){
   const base=currentDetailContext || {id:"",type,title:"NOVAPELIS",runTime:45};
   if(type!=="tv") return {id:base.id,type,title:base.title,subtitle:"",runTime:0,next:null};
-  const options=$$("#playSeason option"), current=options.findIndex(option=>Number(option.value)===Number(season));
+  const options=$$("#playSeason option"), found=options.findIndex(option=>Number(option.value)===Number(season)), current=found>=0?found:0;
   const seasonCount=Number(options[current]?.dataset.episodes)||currentEpisodeCount;
   let next=null;
   if(Number(episode)<seasonCount) next={season:Number(season),episode:Number(episode)+1};
-  else if(options[current+1]) next={season:Number(options[current+1].value),episode:1};
+  else if(options[current+1]) next={season:Number(options[current+1].value)||Number(season)+1,episode:1};
   const trigger=lastPlaybackTrigger?.closest?.(".episode-card") || $$(".episode-card").find(card=>Number(card.dataset.season)===Number(season)&&Number(card.dataset.episode)===Number(episode)), name=metadata.name || trigger?.querySelector(".episode-meta strong")?.textContent?.trim() || `Episodio ${episode}`;
   const runtime=Number(metadata.runtime)||Number(trigger?.dataset.runtime)||base.runTime||45;
-  return {id:base.id,type,title:base.title,subtitle:`${season}x${episode} · ${name}`,runTime:runtime,next};
+  return {id:base.id,type,title:base.title,subtitle:`${season}x${episode} · ${name}`,runTime:runtime,season:Number(season)||1,episode:Number(episode)||1,next};
 }
 function sendPlayerContext(frame){ if(currentPlayerContext) frame?.contentWindow?.postMessage({type:"cinenova-player-context",context:currentPlayerContext},"*"); }
 function playerDisplayTitle(context, season, episode){
@@ -1616,7 +1622,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   const displayTitle=playerDisplayTitle(currentPlayerContext, season, episode);
   $(".player-next-ep-btn")?.setAttribute("hidden","");
   playerSources = [];
-  playerSourceId = "";
+  playerSourceId = String(store.get(PLAYER_SOURCE_KEY, "") || "");
   pendingPlayerServerFocus = true;
   playerOpenedAt = Date.now();
   $$(".player-server-ui").forEach(ui => {
@@ -1700,7 +1706,7 @@ function createPlayerHud(player, frame){
   let next=$(".player-next-ep-btn",player);
   if(!next){ next=document.createElement("button"); next.type="button"; next.className="player-next-ep-btn"; next.tabIndex=0; next.hidden=true; next.addEventListener("click",()=>playFollowingEpisode()); player.append(next); }
   const info=currentPlayerContext?.next;
-  next.textContent=info ? `▶ Siguiente capítulo · T${info.season} E${info.episode}` : "";
+  next.textContent=info ? `▶ Siguiente capítulo (T${info.season} E${info.episode})` : "";
   if(!info) next.hidden=true;
   ensurePlayerServerUi(player);
   if (!isTvMode || $(".player-hud", player)) return;
@@ -1774,7 +1780,11 @@ function renderPlayerServerUi(ui){
 function updatePlayerSources(candidates, currentId){
   playerSources = (Array.isArray(candidates) ? candidates : []).filter(candidate => candidate && candidate.id !== undefined && candidate.id !== null);
   if (currentId) playerSourceId = String(currentId);
-  if (!playerSourceId && playerSources.length) playerSourceId = String(playerSources[0].id);
+  else if (playerSourceId && !playerSources.some(candidate => String(candidate.id) === String(playerSourceId))) playerSourceId = "";
+  if (!playerSourceId && playerSources.length){
+    const saved = String(store.get(PLAYER_SOURCE_KEY, "") || "");
+    playerSourceId = playerSources.some(candidate => String(candidate.id) === saved) ? saved : String(playerSources[0].id);
+  }
   $$(".player-server-ui").forEach(renderPlayerServerUi);
   if (!isTvMode || !pendingPlayerServerFocus || playerSources.length <= 1) return;
   if (Date.now() - playerOpenedAt > 10000) return;
@@ -1802,10 +1812,16 @@ function togglePlayerServerMenu(ui, forceOpen){
   menu.hidden = !open;
   toggle.setAttribute("aria-expanded", String(open));
   if (open){
-    const item = $(".player-server-item.active", menu) || $(".player-server-item", menu);
+    showPlayerHud();
+    const items = $$(".player-server-item", menu).filter(el => el.getClientRects().length);
+    const saved = String(store.get(PLAYER_SOURCE_KEY, "") || "");
+    const item = items.find(el => el.classList.contains("active"))
+      || items.find(el => String(el.dataset.candidateId || "") === saved)
+      || items[0];
     item?.focus({preventScroll:true});
   } else {
     toggle.focus({preventScroll:true});
+    showPlayerHud();
   }
 }
 function openPlayerServerMenu(){
@@ -1819,6 +1835,7 @@ function selectPlayerSource(candidateId){
   const player = ui?.closest(".player-frame") || $(".player-frame.player-fullscreen");
   const frame = player?.querySelector("iframe");
   playerSourceId = id;
+  store.set(PLAYER_SOURCE_KEY, id);
   $$(".player-server-ui").forEach(uiEl => {
     const menu = $(".player-server-menu", uiEl);
     if (menu) menu.hidden = true;
@@ -1827,7 +1844,12 @@ function selectPlayerSource(candidateId){
   });
   try { frame?.contentWindow?.postMessage({ type: "cinenova-select-candidate", candidateId: id }, "*"); } catch(e){}
   pendingPlayerServerFocus = false;
-  requestAnimationFrame(() => { if (frame) focusPlayerFrame(frame, false); });
+  requestAnimationFrame(() => {
+    const toggle = ui ? $(".player-server-toggle", ui) : null;
+    if (toggle && toggle.getClientRects().length) toggle.focus({preventScroll:true});
+    else if (frame) focusPlayerFrame(frame, false);
+    showPlayerHud();
+  });
 }
 function handlePlayerServerKey(e, ui){
   const toggle = $(".player-server-toggle", ui), menu = $(".player-server-menu", ui);
@@ -1846,10 +1868,11 @@ function handlePlayerServerKey(e, ui){
       return true;
     }
     if (enter){ e.preventDefault(); e.stopImmediatePropagation(); active?.click?.(); return true; }
-    if (e.key === "ArrowLeft" || e.key === "Escape" || e.key === "Backspace"){
+    if (e.key === "ArrowLeft" || e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack"){
       e.preventDefault(); e.stopImmediatePropagation();
       menu.hidden = true; toggle.setAttribute("aria-expanded", "false");
       toggle.focus({preventScroll:true});
+      showPlayerHud();
       return true;
     }
     if (e.key === "ArrowRight"){
@@ -1857,6 +1880,7 @@ function handlePlayerServerKey(e, ui){
       menu.hidden = true; toggle.setAttribute("aria-expanded", "false");
       const frame = ui.closest(".player-frame")?.querySelector("iframe");
       focusPlayerFrame(frame, false);
+      showPlayerHud();
       return true;
     }
     return true;
@@ -1871,6 +1895,7 @@ function handlePlayerServerKey(e, ui){
       e.preventDefault(); e.stopImmediatePropagation();
       const frame = ui.closest(".player-frame")?.querySelector("iframe");
       focusPlayerFrame(frame, false);
+      showPlayerHud();
       return true;
     }
     if (e.key === "Escape" || e.key === "Backspace") return false;
@@ -1904,16 +1929,33 @@ function removePlayerLoader(loader){
 function showPlayerHud(key){
   const player = $(".player-frame.player-fullscreen");
   player?.querySelector(".player-hud")?.classList.add("visible");
+  player?.querySelector(".player-server-ui")?.classList.remove("hud-hidden");
   if (player){
     clearTimeout(playerHudTimer);
-    playerHudTimer = setTimeout(() => {
-      const hud = $(".player-frame.player-fullscreen .player-hud");
-      if (!hud) return;
-      if (hud.contains(document.activeElement)) $(".player-frame.player-fullscreen iframe")?.focus({preventScroll:true});
-      hud.classList.remove("visible");
-    }, 3500);
+    playerHudTimer = setTimeout(hidePlayerHud, 4000);
   }
   player?.querySelector("iframe")?.contentWindow?.postMessage({type:"cinenova-show-controls",key}, "*");
+}
+function hidePlayerHud(){
+  const player = $(".player-frame.player-fullscreen");
+  if (!player) return;
+  const ui = $(".player-server-ui", player);
+  const menu = ui && $(".player-server-menu", ui);
+  if (menu && !menu.hidden){
+    // El selector abierto mantiene visible el HUD y pausa el auto-ocultamiento.
+    clearTimeout(playerHudTimer);
+    playerHudTimer = setTimeout(hidePlayerHud, 4000);
+    return;
+  }
+  const hud = $(".player-hud", player);
+  if (hud){
+    if (hud.contains(document.activeElement)) $("iframe", player)?.focus({preventScroll:true});
+    hud.classList.remove("visible");
+  }
+  if (ui){
+    if (ui.contains(document.activeElement)) $("iframe", player)?.focus({preventScroll:true});
+    ui.classList.add("hud-hidden");
+  }
 }
 ["pointermove","mousemove"].forEach(type => document.addEventListener(type, () => {
   if ($(".player-frame.player-fullscreen")) showPlayerHud();
@@ -1927,7 +1969,15 @@ window.cinenovaExitPlayerFullscreen = () => {
   document.body.classList.remove("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(false);
   if (isTvMode) requestAnimationFrame(() => {
-    const target = lastPlaybackTrigger?.isConnected ? lastPlaybackTrigger : $("[data-act='play-detail']") || $(".episode-card");
+    const context = currentPlayerContext;
+    const playedEpisode = context?.type === "tv"
+      ? $$(".episode-list .episode-card, .episode-grid .episode-card").find(card => Number(card.dataset.season) === Number(context.season) && Number(card.dataset.episode) === Number(context.episode))
+      : null;
+    const target = (lastPlaybackTrigger?.isConnected ? lastPlaybackTrigger : null)
+      || playedEpisode?.querySelector(".episode-link")
+      || playedEpisode
+      || $("[data-act='play-detail']")
+      || $(".episode-card");
     target?.focus({preventScroll:true}); target?.scrollIntoView?.({block:"nearest",inline:"nearest"});
     lastPlaybackTrigger = null;
   });
@@ -1962,7 +2012,7 @@ function updateNextEpisodeButton(currentTime, duration){
   if (!button) return;
   if (playerOwnsNextEpisodeUI(button)){ button.hidden = true; return; }
   const time = Number(currentTime), total = Number(duration);
-  const show = Boolean(currentPlayerContext?.next) && Number.isFinite(time) && Number.isFinite(total) && total > 300 && time > 0 && total - time <= 75;
+  const show = Boolean(currentPlayerContext?.next) && Number.isFinite(time) && Number.isFinite(total) && total > 0 && time > 0 && total - time <= 75;
   button.hidden = !show;
 }
 function showNextEpisodeOnEnded(){
@@ -1981,6 +2031,23 @@ async function playFollowingEpisode(){
   startDetailPlayback(numericId,"tv",next.season,next.episode,metadata);
 }
 
+function playEpisodeCardDirect(card, event){
+  if (!card || !(isTvMode || isNativeApp())) return false;
+  const seriesId = currentDetailContext?.id;
+  if (!seriesId) return false;
+  const link = card.querySelector(".episode-link");
+  if (link?.getAttribute("aria-disabled") === "true") return false;
+  const season = Number(card.dataset.season) || 1;
+  const episode = Number(card.dataset.episode) || 0;
+  if (!episode) return false;
+  event?.preventDefault?.(); event?.stopPropagation?.();
+  const seasonSelect = $("#playSeason");
+  if (seasonSelect) seasonSelect.value = String(season);
+  const name = card.querySelector(".episode-meta strong")?.textContent?.trim() || `Episodio ${episode}`;
+  const runtime = Number(card.dataset.runtime) || Number(currentDetailContext?.runTime) || 0;
+  startDetailPlayback(seriesId, "tv", season, episode, { name, runtime }, { trigger: link || card });
+  return true;
+}
 function focusPlayerFrame(frame, autoplay = false){
   try{
     frame.focus({preventScroll:true}); const win = frame.contentWindow;
@@ -2091,6 +2158,7 @@ window.cinenovaForwardPlayerKey = key => {
   if (!["Escape","Backspace","BrowserBack"].includes(key)) lastPlayerBackTime = 0;
   const keyForEmbed = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","Space","MediaPlayPause"].includes(key) ? key : undefined;
   if (gatewayFrame && keyForEmbed){
+    showPlayerHud(keyForEmbed);
     try { gatewayFrame.contentWindow?.postMessage({type:"cinenova-player-key", key:keyForEmbed}, "*"); } catch(e){ return false; }
     return true;
   }
@@ -2439,6 +2507,7 @@ window.addEventListener("keydown", e => {
     const gatewayKey = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","Space","MediaPlayPause"].includes(e.key) ? e.key : undefined;
     if (gatewayKey){
       e.preventDefault(); e.stopImmediatePropagation();
+      showPlayerHud(gatewayKey);
       $("iframe", fullscreenPlayer)?.contentWindow?.postMessage({type:"cinenova-player-key", key:gatewayKey}, "*");
       return;
     }
@@ -2504,6 +2573,13 @@ window.addEventListener("keydown", e => {
   const playerOverlay = $(".player-frame.player-fullscreen");
   if (playerOverlay && handlePlayerHudKey(e.key, playerOverlay, e)) return;
   if (playerOverlay && handleFullscreenPlayerKey(e.key, playerOverlay, e)) return;
+  if ((isTvMode || isNativeApp()) && !editing && (e.key === "Enter" || e.key === "OK")){
+    const focusedEpisode = document.activeElement?.closest?.(".episode-card");
+    if (focusedEpisode && document.activeElement?.closest?.(".episode-link") && playEpisodeCardDirect(focusedEpisode, e)) return;
+    if (isTvMode && document.activeElement?.matches?.("[data-act='trailer']")){
+      e.preventDefault(); e.stopImmediatePropagation(); document.activeElement.click(); return;
+    }
+  }
   const sideMenuActive = document.activeElement?.closest?.("#tvSidebar");
   if (isTvMode && !editing && (e.key === "Enter" || e.key === "OK") && sideMenuActive){
     const item = document.activeElement;
@@ -2746,6 +2822,8 @@ function toast(msg){ const t = $("#toast"); t.textContent = msg; t.classList.add
 
 document.addEventListener("click", e => {
   if (e.target.closest("[data-open-settings],#tvSettings")){ e.preventDefault(); openSettings(); return; }
+  const episodeCard = e.target.closest(".episode-card");
+  if (episodeCard && e.target.closest(".episode-link") && playEpisodeCardDirect(episodeCard, e)) return;
   const arr = e.target.closest(".arr");
   if (arr){ const sc = arr.parentElement.querySelector(".scroller"); sc.scrollBy({left:(arr.classList.contains("r") ? 1 : -1) * sc.clientWidth * .85}); return; }
   const vaultAction = e.target.closest("[data-vault]");
@@ -2774,7 +2852,7 @@ document.addEventListener("click", e => {
       activateDetailTab("ver");
       startDetailPlayback(act.dataset.id, "tv", season, episode, {name:act.querySelector(".episode-meta strong")?.textContent?.trim(),runtime:Number(act.dataset.runtime)||0});
     }
-    if (a === "trailer") playTrailer(act.dataset.type, act.dataset.id);
+    if (a === "trailer"){ if (act.dataset.key) playVideo(act.dataset.key); else playTrailer(act.dataset.type, act.dataset.id); }
     if (a === "video") playVideo(act.dataset.key);
     if (a === "fav"){ const on = toggleFav(act.dataset.type, act.dataset.id); act.classList.toggle("fav-on", on); act.textContent = on ? "✓ En Mi lista" : "+ Mi lista"; }
     if (a === "share"){ const url = location.href; if (navigator.share) navigator.share({title:document.title, url}).catch(() => {}); else navigator.clipboard?.writeText(url).then(() => toast("Link copiado")); }

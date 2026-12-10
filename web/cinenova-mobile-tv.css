@@ -190,6 +190,8 @@ body.native-app .download-app-btn { display: none; }
 .dinfo .actions .btn { border-radius:12px; padding:12px 24px; font-weight:700; letter-spacing:.2px; }
 .dinfo .actions .btn.primary { box-shadow:0 8px 24px rgba(229,9,20,.28); }
 .dinfo .actions .btn.ghost { border:1px solid rgba(255,255,255,.2); }
+body.tv-mode .detail-meta-plain .detail-plain-meta { font-size:16px; }
+body.tv-mode .player-server-ui.hud-hidden { opacity:0; visibility:hidden; pointer-events:none; }
 .detail-panel { padding-top: 26px; padding-bottom: 32px; }
 .player-title { font-size: clamp(20px, 2.2vw, 28px); margin-bottom: 18px; }
 .player-frame {

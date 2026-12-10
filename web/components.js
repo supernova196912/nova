@@ -103,7 +103,7 @@
     const classes = ["episode-card", future ? "future" : "", watched ? "watched" : "", current ? "current" : ""].filter(Boolean).join(" ");
     const thumb = episode.still_path ? `<img loading="lazy" src="${D.image(episode.still_path, "w300")}" alt="">` : '<span class="episode-thumb-fallback"></span>';
     const download = config.downloadHTML ? config.downloadHTML(episode) : "";
-    return `<article class="${classes}" data-season="${season}" data-episode="${number}">
+    return `<article class="${classes}" data-season="${season}" data-episode="${number}" data-runtime="${runtime}">
       <a class="episode-link" href="${future ? "#" : href}" ${future ? 'aria-disabled="true" tabindex="-1"' : ""} aria-label="${future ? `Próximamente ${esc(episode.air_date || "")}` : `Ver ${esc(title)}`}">
         <span class="episode-thumb">${thumb}<span class="episode-number">E${String(number).padStart(2, "0")}</span>${watched ? '<span class="episode-watched" aria-label="Visto">✓</span>' : ""}</span>
         <span class="episode-meta"><strong>${esc(title)}</strong><span class="episode-sub">${future ? `Próximamente ${esc(episode.air_date || "")}` : esc(meta)}</span></span>

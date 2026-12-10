@@ -231,6 +231,11 @@ body.tv-mode.player-open .sidebar { display: none !important; }
 body.player-open > header,
 body.player-open > footer,
 body.player-open > .bottom-nav { display: none !important; }
+body.tv-mode .player-server-ui { top:64px; left:24px; }
+body.tv-mode .player-server-toggle { font-size:16px; padding:12px 20px; }
+body.tv-mode .player-server-menu { min-width:260px; max-width:min(60vw,440px); }
+body.tv-mode .player-server-item { font-size:16px; padding:12px 16px; }
+body.native-app .player-server-ui { top:52px; left:14px; }
 .player-loader {
   position: absolute;
   inset: 0;

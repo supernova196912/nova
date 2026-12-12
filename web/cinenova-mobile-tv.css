@@ -461,6 +461,19 @@ body.tv-mode .detail-tab:focus-visible { outline:3px solid #e50914; outline-offs
 .player-hud .player-exit { display:none !important; }
 .player-hud .player-exit-btn { position:absolute; top:18px; left:24px; pointer-events:auto; }
 body.tv-mode .player-hud .player-exit-btn { top:18px; left:24px; min-height:38px; font-size:12px; }
+/* Barra superior del HUD: ← Salir y Servidor juntos. La lista abierta no se auto-oculta. */
+body.tv-mode .player-server-ui { top:18px; left:132px; align-items:flex-start; }
+body.tv-mode .player-server-toggle { min-height:38px; padding:0 14px; font-size:12px; }
+body.tv-mode .player-server-menu { max-height:60vh; }
+body.tv-mode .player-server-toggle:focus,
+body.tv-mode .player-server-toggle:focus-visible,
+body.tv-mode .player-server-item:focus,
+body.tv-mode .player-server-item:focus-visible,
+body.tv-mode .player-hud .player-exit-btn:focus,
+body.tv-mode .player-hud .player-exit-btn:focus-visible { outline:3px solid #e50914 !important; outline-offset:3px; }
+/* El reproductor interno (gateway) ya muestra su propio CC: no duplicar el flotante. */
+body.gateway-player-active .player-frame[data-gateway-player="1"] .player-hud .player-cc-btn,
+body.gateway-player-active .player-frame[data-gateway-player="1"] .player-hud .player-cc-btn[hidden] { display:none !important; }
 body.tv-mode .player-hud { inset:0; display:block; gap:0; transform:none; pointer-events:none; }
 body.tv-mode .player-hud.visible,body.tv-mode .player-hud:focus-within { opacity:1; transform:none; }
 body.tv-mode .player-hud .player-now-playing { top:14px; left:50%; max-width:min(72vw,680px); transform:translateX(-50%); font-size:12px; }

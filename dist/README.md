@@ -6,9 +6,8 @@ Guía para desarrollar y publicar la web en Cloudflare Pages. Los comandos local
 
 - `web/` contiene la interfaz y los archivos estáticos.
 - `functions/api/tmdb/[[path]].js` es una Cloudflare Pages Function que consulta TMDB desde el servidor.
-- `functions/unlimplay/[[path]].js` sirve el reproductor a través del mismo origen y aplica los ajustes de la página de carga.
 - La clave TMDB se configura como **Secret** en Cloudflare Pages y no se envía al navegador.
-- `server.py` permite ejecutar localmente la web, el proxy de TMDB y el proxy de UnLimPlay.
+- `server.py` permite ejecutar localmente la web y el proxy de TMDB.
 
 La interfaz no ofrece un campo para pegar API keys ni una opción de configuración de TMDB. La región de catálogo queda predeterminada en Argentina.
 
@@ -67,9 +66,9 @@ La interfaz llama a rutas bajo `/api/tmdb/`, por ejemplo `/api/tmdb/trending/all
 
 El endpoint es público para que el catálogo pueda usarse desde la web y desde la APK. La clave no aparece en HTML, JavaScript, URL pública ni configuración empaquetada. Como cualquier visitante puede consumir el endpoint y afectar la cuota de TMDB, configura límites o reglas de rate limiting en Cloudflare antes de publicar a gran escala.
 
-## Proxy del reproductor
+## Reproductor
 
-La ruta `/unlimplay/...` se maneja con `functions/unlimplay/[[path]].js` en Cloudflare Pages y con `server.py` durante el desarrollo local. El proxy conserva el indicador de carga y oculta el logo y el texto de patrocinio de UnLimPlay. El servidor de desarrollo Python no es un servidor de producción.
+El reproductor usa el motor propio `vg-core.novapelis.workers.dev`: la web carga `/embed/...` y el backend saneado `/p/<provider>` cuando el título solo publica embeds IP-locked. No hay proxy de reproductores de terceros en el mismo origen.
 
 ## Solución de problemas
 
@@ -77,7 +76,6 @@ La ruta `/unlimplay/...` se maneja con `functions/unlimplay/[[path]].js` en Clou
 
 - Revisa que el secret de runtime se llame exactamente `TMDB_API_KEY`.
 - Confirma que `functions/api/tmdb/[[path]].js` está en la raíz del repositorio y que Pages está desplegando las Functions.
-- Confirma también que `functions/unlimplay/[[path]].js` está incluido en el deployment si quieres usar el reproductor en la web publicada.
 - Consulta los logs del deployment y la respuesta de `/api/tmdb/genre/movie/list?language=es-MX`.
 - Asegúrate de no abrir el HTML con doble clic; la web necesita el backend.
 
@@ -91,7 +89,7 @@ Comprueba que `.env` esté en `C:\proyectos\nova`, contenga `TMDB_API_KEY=...` y
 
 ## Archivos relacionados
 
-- `../server.py`: backend local y proxy de desarrollo.
+- `../server.py`: backend local y proxy de desarrollo de TMDB.
 - `../functions/api/tmdb/[[path]].js`: proxy seguro de TMDB para Cloudflare Pages.
 - `../.env.example`: ejemplo de configuración local; nunca subas el `.env` real.
 - `../android-capacitor/README.md`: guía de Android.

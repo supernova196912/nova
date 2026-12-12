@@ -80,6 +80,7 @@ let playerSources = [];
 let playerSourceId = "";
 let pendingPlayerServerFocus = false;
 let playerOpenedAt = 0;
+let isServerMenuOpen = false;
 const playerDebugErrors = [];
 window.addEventListener("error", e => { playerDebugErrors.push(String(e.message || e.error || "Error de script")); }, true);
 window.addEventListener("unhandledrejection", e => { playerDebugErrors.push(String(e.reason?.message || e.reason || "Promesa rechazada")); }, true);
@@ -154,7 +155,6 @@ function api(path, params = {}){
   cache.set(ck, p);
   return p;
 }
-function unlimplayUrl(path){ return API_BASE_URL.replace(/\/$/, "") + "/unlimplay/" + path; }
 function normalizeGatewayUrl(value){
   const text = String(value ?? "").trim().replace(/^["']|["']$/g, "").replace(/\/+$/, "");
   return /^https?:\/\/\S+$/i.test(text) ? text : "";
@@ -1464,7 +1464,7 @@ function cancelLiveExtract(itemId){
 window.__onCinenovaLiveStreamResolved = (itemId, streamUrl, streamType, refererUrl) => {
   const done = liveStreamWaiters.get(String(itemId)); if (!done) return;
   liveStreamWaiters.delete(String(itemId));
-  done({ ok: Boolean(streamUrl), url: String(streamUrl || ""), type: String(streamType || "m3u8"), referer: String(refererUrl || "https://unlimplay.com/") });
+  done({ ok: Boolean(streamUrl), url: String(streamUrl || ""), type: String(streamType || "m3u8"), referer: String(refererUrl || "") });
 };
 window.__onCinenovaLiveStreamFailed = itemId => {
   const done = liveStreamWaiters.get(String(itemId)); if (!done) return;
@@ -1625,23 +1625,26 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   playerSourceId = String(store.get(PLAYER_SOURCE_KEY, "") || "");
   pendingPlayerServerFocus = true;
   playerOpenedAt = Date.now();
+  isServerMenuOpen = false;
+  clearTimeout(playerHudTimer); playerHudTimer = 0;
   $$(".player-server-ui").forEach(ui => {
     ui.hidden = true;
+    ui.classList.remove("hud-hidden");
     const menu = $(".player-server-menu", ui); if (menu) menu.hidden = true;
+    $(".player-server-toggle", ui)?.setAttribute("aria-expanded", "false");
   });
   const overlayPlayback = isNativeApp() || isTvMode;
-  const path = type === "tv" ? `f/embed/tv/${id}/${season}/${episode}` : `f/embed/movie/${id}`;
   const gatewaySrc = gatewayEmbedSrc(type, id, season, episode);
-  const playerURL = new URL(gatewaySrc || unlimplayUrl(path), location.href);
-  if (!gatewaySrc && (isTvMode || isNativeApp())) playerURL.searchParams.set("cn_tv", "1");
-  const gatewayOverlay = Boolean(gatewaySrc) && (isNativeApp() || isTvMode);
+  if (!gatewaySrc) return toast("No se pudo preparar el reproductor del gateway.");
+  const playerURL = new URL(gatewaySrc, location.href);
+  const gatewayOverlay = isNativeApp() || isTvMode;
   if (gatewayOverlay){
     playerURL.searchParams.set("title", displayTitle);
     playerURL.searchParams.set(isTvMode ? "cn_tv" : "cn_app", "1");
     if (options.direct?.url){
       playerURL.searchParams.set("directStream", options.direct.url);
       playerURL.searchParams.set("streamType", options.direct.type || "m3u8");
-      playerURL.searchParams.set("streamReferer", options.direct.referer || "https://unlimplay.com/");
+      if (options.direct.referer) playerURL.searchParams.set("streamReferer", options.direct.referer);
     }
   }
   document.body.classList.toggle("gateway-player-active", gatewayOverlay);
@@ -1730,6 +1733,8 @@ function createPlayerHud(player, frame){
     exitPlayerFullscreen();
   });
   if (isTvMode && player.dataset.gatewayPlayer === "1") { exit.hidden = true; exit.tabIndex = -1; exit.setAttribute("aria-hidden", "true"); }
+  // El reproductor nativo del gateway ya dibuja su propio botón CC: ocultamos el flotante de nova.
+  if (player.dataset.gatewayPlayer === "1") { cc.hidden = true; cc.tabIndex = -1; cc.setAttribute("aria-hidden", "true"); }
   hud.append(cc, exit); player.append(hud);
 }
 function ensurePlayerServerUi(player){
@@ -1738,6 +1743,7 @@ function ensurePlayerServerUi(player){
   ui = document.createElement("div");
   ui.className = "player-server-ui";
   ui.hidden = true;
+  isServerMenuOpen = false;
   ui.innerHTML = `<button type="button" class="player-server-toggle" aria-haspopup="listbox" aria-expanded="false">Servidor</button><div class="player-server-menu" role="listbox" hidden></div>`;
   const toggle = $(".player-server-toggle", ui);
   const menu = $(".player-server-menu", ui);
@@ -1763,6 +1769,7 @@ function renderPlayerServerUi(ui){
   ui.hidden = !hasChoice;
   if (!hasChoice){
     menu.hidden = true;
+    isServerMenuOpen = false;
     toggle.setAttribute("aria-expanded", "false");
     toggle.textContent = "Servidor";
     return;
@@ -1770,12 +1777,20 @@ function renderPlayerServerUi(ui){
   const currentIndex = Math.max(0, playerSources.findIndex(c => String(c.id) === String(playerSourceId)));
   const current = playerSources[currentIndex];
   const label = current?.label || current?.provider || "Servidor";
-  toggle.textContent = `Servidor: ${label} (${currentIndex + 1}/${playerSources.length})`;
-  toggle.setAttribute("aria-label", `Servidor actual: ${label}. Pulsa Enter para elegir otro.`);
+  const language = current?.language && !String(label).includes(current.language) ? ` · ${current.language}` : "";
+  toggle.textContent = `Servidor: ${label}${language} (${currentIndex + 1}/${playerSources.length})`;
+  toggle.setAttribute("aria-label", `Servidor actual: ${label}${language}. Pulsa Enter para elegir otro.`);
   menu.innerHTML = playerSources.map(candidate => {
     const active = String(candidate.id) === String(playerSourceId);
     return `<button type="button" class="player-server-item${active ? " active" : ""}" role="option" aria-selected="${active}" data-candidate-id="${esc(String(candidate.id))}">${esc(candidate.label || candidate.provider || "Servidor")}</button>`;
   }).join("");
+  // La lista solo permanece abierta si el usuario la abrió explícitamente.
+  menu.hidden = !isServerMenuOpen;
+  if (isServerMenuOpen){
+    const focusInside = menu.contains(document.activeElement);
+    const target = $(".player-server-item.active", menu) || $(".player-server-item", menu);
+    if (target && (focusInside || !menu.contains(document.activeElement))) target.focus({preventScroll:true});
+  }
 }
 function updatePlayerSources(candidates, currentId){
   playerSources = (Array.isArray(candidates) ? candidates : []).filter(candidate => candidate && candidate.id !== undefined && candidate.id !== null);
@@ -1804,25 +1819,40 @@ function markPlayerSource(candidateId){
   playerSourceId = String(candidateId);
   $$(".player-server-ui").forEach(renderPlayerServerUi);
 }
+function closePlayerServerMenu(ui, options = {}){
+  const scope = ui || $(".player-server-ui");
+  if (!scope) return;
+  const toggle = $(".player-server-toggle", scope), menu = $(".player-server-menu", scope);
+  if (menu) menu.hidden = true;
+  if (toggle) toggle.setAttribute("aria-expanded", "false");
+  isServerMenuOpen = false;
+  if (options.focusFrame){
+    const player = scope.closest?.(".player-frame") || $(".player-frame.player-fullscreen");
+    focusPlayerFrame(player?.querySelector("iframe"), false);
+  } else if (options.focusToggle !== false && toggle && toggle.getClientRects().length){
+    toggle.focus({preventScroll:true});
+  }
+  showPlayerHud();
+}
 function togglePlayerServerMenu(ui, forceOpen){
   if (!ui) return;
   const toggle = $(".player-server-toggle", ui), menu = $(".player-server-menu", ui);
   if (!toggle || !menu || ui.hidden) return;
   const open = forceOpen === true ? true : menu.hidden;
-  menu.hidden = !open;
-  toggle.setAttribute("aria-expanded", String(open));
-  if (open){
-    showPlayerHud();
-    const items = $$(".player-server-item", menu).filter(el => el.getClientRects().length);
-    const saved = String(store.get(PLAYER_SOURCE_KEY, "") || "");
-    const item = items.find(el => el.classList.contains("active"))
-      || items.find(el => String(el.dataset.candidateId || "") === saved)
-      || items[0];
-    item?.focus({preventScroll:true});
-  } else {
-    toggle.focus({preventScroll:true});
-    showPlayerHud();
-  }
+  if (!open){ closePlayerServerMenu(ui); return; }
+  menu.hidden = false;
+  toggle.setAttribute("aria-expanded", "true");
+  isServerMenuOpen = true;
+  // La lista abierta bloquea por completo el auto-ocultamiento del HUD.
+  clearTimeout(playerHudTimer); playerHudTimer = 0;
+  const items = $$(".player-server-item", menu).filter(el => el.getClientRects().length);
+  const saved = String(store.get(PLAYER_SOURCE_KEY, "") || "");
+  const item = items.find(el => el.classList.contains("active"))
+    || items.find(el => String(el.dataset.candidateId || "") === saved)
+    || items[0];
+  item?.focus({preventScroll:true});
+  item?.scrollIntoView?.({block:"nearest"});
+  showPlayerHud();
 }
 function openPlayerServerMenu(){
   const ui = $(".player-frame.player-fullscreen .player-server-ui") || $(".player-server-ui");
@@ -1836,6 +1866,8 @@ function selectPlayerSource(candidateId){
   const frame = player?.querySelector("iframe");
   playerSourceId = id;
   store.set(PLAYER_SOURCE_KEY, id);
+  isServerMenuOpen = false;
+  clearTimeout(playerHudTimer); playerHudTimer = 0;
   $$(".player-server-ui").forEach(uiEl => {
     const menu = $(".player-server-menu", uiEl);
     if (menu) menu.hidden = true;
@@ -1851,56 +1883,132 @@ function selectPlayerSource(candidateId){
     showPlayerHud();
   });
 }
-function handlePlayerServerKey(e, ui){
-  const toggle = $(".player-server-toggle", ui), menu = $(".player-server-menu", ui);
-  if (!toggle || !menu) return false;
+function moveServerMenuFocus(menu, direction){
+  const items = $$(".player-server-item", menu).filter(el => el.getClientRects().length);
+  if (!items.length) return;
+  const at = items.indexOf(document.activeElement);
+  const index = at < 0 ? 0 : (at + direction + items.length) % items.length;
+  const next = items[index];
+  next.focus({preventScroll:true});
+  next.scrollIntoView({block:"nearest"});
+}
+function playerTopBarTargets(player){
+  const exit = $(".player-exit-btn:not([hidden])", player);
+  const serverUi = $(".player-server-ui", player);
+  const toggle = serverUi && !serverUi.hidden ? $(".player-server-toggle", serverUi) : null;
+  return [exit, toggle].filter(el => el && !el.hidden && el.getClientRects().length);
+}
+/**
+ * Punto único de control D-Pad del HUD del reproductor. Lo usan tanto el
+ * listener keydown en fase de captura como window.cinenovaForwardPlayerKey.
+ * Devuelve true cuando la tecla ya fue consumida (no debe reenviarse al iframe).
+ */
+function handlePlayerHudKeyCore(key, event){
+  if (!(isTvMode || isNativeApp())) return false;
+  const player = $(".player-frame.player-fullscreen");
+  if (!player) return false;
+  const hud = $(".player-hud", player);
+  const serverUi = $(".player-server-ui", player);
+  const menu = serverUi ? $(".player-server-menu", serverUi) : null;
+  const toggle = serverUi && !serverUi.hidden ? $(".player-server-toggle", serverUi) : null;
+  const exit = $(".player-exit-btn:not([hidden])", player);
+  const cc = $(".player-cc-btn:not([hidden])", player);
+  const nextBtn = $(".player-next-ep-btn:not([hidden])", player);
   const active = document.activeElement;
-  const enter = e.key === "Enter" || e.key === "OK" || e.key === " " || e.key === "Space" || e.key === "Spacebar";
-  const inMenu = !menu.hidden && menu.contains(active);
-  if (inMenu){
-    if (e.key === "ArrowUp" || e.key === "ArrowDown"){
-      e.preventDefault(); e.stopImmediatePropagation();
-      const items = $$(".player-server-item", menu).filter(el => el.getClientRects().length);
-      if (!items.length) return true;
-      const at = items.indexOf(active);
-      const next = items[(at + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length];
+  const enter = key === "Enter" || key === "OK" || key === " " || key === "Space" || key === "Spacebar" || key === "MediaPlayPause";
+  const back = key === "Escape" || key === "Backspace" || key === "BrowserBack" || key === "GoBack";
+  const menuOpen = isServerMenuOpen && Boolean(menu) && !menu.hidden;
+  const consume = () => { event?.preventDefault?.(); event?.stopImmediatePropagation?.(); return true; };
+
+  // Back/Escape: cierra la lista si está abierta; si no, sale en una sola pulsación.
+  if (back){
+    if (menuOpen){ closePlayerServerMenu(serverUi); return consume(); }
+    exitPlayerFullscreen();
+    return consume();
+  }
+
+  if (menuOpen){
+    // La lista atrapa el foco: nunca se reenvían teclas al reproductor.
+    if (key === "ArrowUp"){ moveServerMenuFocus(menu, -1); return consume(); }
+    if (key === "ArrowDown"){ moveServerMenuFocus(menu, 1); return consume(); }
+    if (enter){
+      const item = active?.closest?.(".player-server-item")
+        || $(".player-server-item.active", menu)
+        || $(".player-server-item", menu);
+      item?.click?.();
+      return consume();
+    }
+    if (key === "ArrowLeft"){ closePlayerServerMenu(serverUi); return consume(); }
+    if (key === "ArrowRight"){ closePlayerServerMenu(serverUi, { focusFrame:true }); return consume(); }
+    return consume();
+  }
+
+  // Píldora "Siguiente capítulo": mantiene su navegación simple.
+  if (nextBtn && nextBtn.contains(active)){
+    if (enter){ nextBtn.click(); return consume(); }
+    if (key === "ArrowUp"){ (toggle || exit)?.focus({preventScroll:true}); showPlayerHud(); return consume(); }
+    if (key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowDown"){
+      focusPlayerFrame($("iframe", player), false); showPlayerHud(); return consume();
+    }
+    return false;
+  }
+
+  const inTopBar = Boolean(active && ((exit && active === exit) || (toggle && active === toggle)));
+  const inHud = Boolean(hud && active && hud.contains(active));
+
+  // ArrowLeft/ArrowRight rotan entre ← Salir y Servidor: ...
+  if ((key === "ArrowLeft" || key === "ArrowRight") && (inTopBar || inHud)){
+    const targets = playerTopBarTargets(player);
+    if (targets.length){
+      const index = Math.max(0, targets.indexOf(active));
+      const dir = key === "ArrowLeft" ? -1 : 1;
+      const next = targets[(index + dir + targets.length) % targets.length];
       next?.focus({preventScroll:true});
-      return true;
-    }
-    if (enter){ e.preventDefault(); e.stopImmediatePropagation(); active?.click?.(); return true; }
-    if (e.key === "ArrowLeft" || e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack"){
-      e.preventDefault(); e.stopImmediatePropagation();
-      menu.hidden = true; toggle.setAttribute("aria-expanded", "false");
-      toggle.focus({preventScroll:true});
       showPlayerHud();
-      return true;
+      return consume();
     }
-    if (e.key === "ArrowRight"){
-      e.preventDefault(); e.stopImmediatePropagation();
-      menu.hidden = true; toggle.setAttribute("aria-expanded", "false");
-      const frame = ui.closest(".player-frame")?.querySelector("iframe");
-      focusPlayerFrame(frame, false);
-      showPlayerHud();
-      return true;
-    }
-    return true;
   }
-  if (active === toggle){
-    if (enter || e.key === "ArrowUp"){
-      e.preventDefault(); e.stopImmediatePropagation();
-      togglePlayerServerMenu(ui, true);
-      return true;
-    }
-    if (e.key === "ArrowDown" || e.key === "ArrowRight"){
-      e.preventDefault(); e.stopImmediatePropagation();
-      const frame = ui.closest(".player-frame")?.querySelector("iframe");
-      focusPlayerFrame(frame, false);
-      showPlayerHud();
-      return true;
-    }
-    if (e.key === "Escape" || e.key === "Backspace") return false;
-    return true;
+
+  // ArrowDown desde la barra superior vuelve a los controles del reproductor.
+  if (key === "ArrowDown" && (inTopBar || inHud)){
+    if (nextBtn && nextBtn.getClientRects().length) nextBtn.focus({preventScroll:true});
+    else focusPlayerFrame($("iframe", player), false);
+    showPlayerHud();
+    return consume();
   }
+
+  if (enter && inTopBar){
+    if (active === exit){ exitPlayerFullscreen(); return consume(); }
+    if (active === toggle){ togglePlayerServerMenu(serverUi, true); return consume(); }
+  }
+  if (enter && inHud && active === cc){ cc.click(); return consume(); }
+
+  // ArrowUp en la barra/foco del HUD: abre la lista o vuelve a Servidor/← Salir.
+  if (key === "ArrowUp" && (inTopBar || inHud)){
+    const target = toggle || exit;
+    if (target){
+      if (active === toggle) togglePlayerServerMenu(serverUi, true);
+      else target.focus({preventScroll:true});
+      showPlayerHud();
+      return consume();
+    }
+  }
+
+  // ArrowUp despierta el HUD y lleva el foco a la barra superior (Servidor/← Salir).
+  if (key === "ArrowUp" && !inTopBar && !inHud){
+    const modalOpen = $("#modal") && !$("#modal").classList.contains("hidden");
+    const frame = $("iframe", player);
+    const focusInPlayer = !active || active === document.body || active === document.documentElement || active === frame || player.contains(active);
+    if (!modalOpen && focusInPlayer){
+      const target = toggle || exit;
+      if (target){
+        showPlayerHud(key);
+        target.focus({preventScroll:true});
+        return consume();
+      }
+    }
+  }
+
   return false;
 }
 function showPlayerDebugInfo(player, src){
@@ -1932,21 +2040,17 @@ function showPlayerHud(key){
   player?.querySelector(".player-server-ui")?.classList.remove("hud-hidden");
   if (player){
     clearTimeout(playerHudTimer);
-    playerHudTimer = setTimeout(hidePlayerHud, 4000);
+    // Con la lista de servidores abierta el auto-ocultamiento queda bloqueado.
+    playerHudTimer = isServerMenuOpen ? 0 : setTimeout(hidePlayerHud, 4000);
   }
   player?.querySelector("iframe")?.contentWindow?.postMessage({type:"cinenova-show-controls",key}, "*");
 }
 function hidePlayerHud(){
   const player = $(".player-frame.player-fullscreen");
   if (!player) return;
+  // La lista abierta detiene por completo el temporizador: el menú nunca desaparece.
+  if (isServerMenuOpen){ clearTimeout(playerHudTimer); playerHudTimer = 0; return; }
   const ui = $(".player-server-ui", player);
-  const menu = ui && $(".player-server-menu", ui);
-  if (menu && !menu.hidden){
-    // El selector abierto mantiene visible el HUD y pausa el auto-ocultamiento.
-    clearTimeout(playerHudTimer);
-    playerHudTimer = setTimeout(hidePlayerHud, 4000);
-    return;
-  }
   const hud = $(".player-hud", player);
   if (hud){
     if (hud.contains(document.activeElement)) $("iframe", player)?.focus({preventScroll:true});
@@ -2152,6 +2256,7 @@ function handlePlayerHudKey(key, player, event){
   return true;
 }
 window.cinenovaForwardPlayerKey = key => {
+  if (handlePlayerHudKeyCore(key)) return true;
   const player = $(".player-frame.player-fullscreen");
   const gatewayFrame = player?.dataset.gatewayPlayer === "1" ? $("iframe", player) : null;
   if (["Escape","Backspace","BrowserBack"].includes(key) && player){ exitPlayerFullscreen(); return true; }
@@ -2488,7 +2593,7 @@ function focusFirstTvContent(options = {}){
 const suppressFullscreenSpace = e => {
   const player = $(".player-frame.player-fullscreen");
   if (!player || !(e.key === " " || e.code === "Space")) return;
-  if (document.activeElement?.closest?.(".player-server-ui")) return;
+  if (document.activeElement?.closest?.(".player-server-ui,.player-hud")) return;
   if (e.type === "keydown") showPlayerHud();
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -2496,9 +2601,12 @@ const suppressFullscreenSpace = e => {
 };
 window.addEventListener("keydown", suppressFullscreenSpace, true);
 window.addEventListener("keyup", suppressFullscreenSpace, true);
+// Control D-Pad del HUD en fase de captura: mismo punto único que usa Android TV.
 window.addEventListener("keydown", e => {
-  const serverUiActive = document.activeElement?.closest?.(".player-server-ui");
-  if (serverUiActive && handlePlayerServerKey(e, serverUiActive)) return;
+  if (handlePlayerHudKeyCore(e.key, e)) return;
+}, true);
+window.addEventListener("keydown", e => {
+  if (handlePlayerHudKeyCore(e.key, e)) return;
   const fullscreenPlayer = $(".player-frame.player-fullscreen");
   if (fullscreenPlayer && ["Escape","Backspace"].includes(e.key)){
     e.preventDefault(); e.stopImmediatePropagation(); exitPlayerFullscreen(); return;

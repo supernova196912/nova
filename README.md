@@ -8,7 +8,7 @@ Este documento es la guía de entrada para desarrollar, desplegar y dar soporte 
 
 - La web activa vive en `web/` y es una SPA en HTML, CSS y JavaScript.
 - El backend de catálogo es una Cloudflare Pages Function: `functions/api/tmdb/[[path]].js`. La clave de TMDB se configura como secret de Cloudflare y nunca debe llegar al navegador, al APK ni a Git.
-- La reproducción integrada usa una Pages Function de proxy: `functions/unlimplay/[[path]].js`. La web carga el reproductor mediante una ruta del mismo origen (`/unlimplay/...`) porque la conexión directa de UnLimPlay desde un iframe fue rechazada en el navegador.
+- La reproducción usa el motor propio `vg-core.novapelis.workers.dev`. La web carga `/embed/...` y la app Android/TV consulta primero `/v1/sources/movie/{id}` o `/v1/sources/tv/{id}/{temporada}/{episodio}`; si hay `hls`/`mp4` se entrega directo al reproductor nativo sin WebView. Solo cuando el título únicamente publica embeds IP-locked se usa el proxy saneado `/p/<provider>` del gateway.
 - El proyecto Android que se compila es `android-capacitor/`. `android/` es una versión anterior y no es el destino actual.
 - La app apunta a la web remota `https://nova-2yi.pages.dev` desde `capacitor.config.json`. Por eso cambios de interfaz publicados en Pages llegan al abrir de nuevo la app; cambios nativos Java requieren compilar e instalar otro APK.
 - La carpeta `chrome-unlimplay-adblock/` contiene una extensión del navegador que el usuario pidió expresamente dejar intacta. No modificarla ni asumir que la app o el sitio la necesitan.
@@ -22,8 +22,8 @@ App Capacitor / WebView ─┘       │
                                  ├── /api/tmdb/* ── Pages Function ── TMDB API
                                  │                   secret TMDB_API_KEY
                                  │
-                                 └── /unlimplay/* ─ Pages Function proxy ── UnLimPlay
-                                                     reescritura + filtro de anuncios
+                                 └── /embed/* y /p/* ── motor propio vg-core.novapelis.workers.dev
+                                                     player nativo + proxy saneado
 
 Android nativo (MainActivity.java)
   ├── WebView request filtering adicional
@@ -31,7 +31,7 @@ Android nativo (MainActivity.java)
   └── puente de teclas del control remoto → interfaz/reproductor
 ```
 
-La interfaz no llama a TMDB con una clave propia. Pide datos a `/api/tmdb`; Cloudflare añade la credencial al solicitar TMDB. Para vídeo, el frontend construye la URL local `/unlimplay/f/embed/movie/...` o `/unlimplay/f/embed/tv/...`; el proxy obtiene la página del reproductor externo y la devuelve adaptada para que se mantenga dentro del mismo origen de CINENOVA.
+La interfaz no llama a TMDB con una clave propia. Pide datos a `/api/tmdb`; Cloudflare añade la credencial al solicitar TMDB. Para vídeo, el frontend construye la URL `${videoGatewayUrl}/embed/movie/...` o `/embed/tv/...` y, en Android/TV, agrega los parámetros del stream directo (`directStream`, `streamType` y, si aplica, `streamReferer`) que resolvió `MainActivity.java` contra `/v1/sources/*`. El gateway sirve el reproductor y entrega los segmentos; no se usan iframes de reproductores de terceros.
 
 ## Mapa del repositorio y fuente de verdad
 
@@ -40,8 +40,8 @@ La interfaz no llama a TMDB con una clave propia. Pide datos a `/api/tmdb`; Clou
 | `web/index.html` | Interfaz SPA, estilos, navegación, detalle, búsqueda y lógica cliente del reproductor. Es el punto principal de cambios visuales y de interacción. |
 | `web/app-config.json` | Configuración generada/local con `apiBaseUrl`. Está ignorada por Git; no poner aquí secretos. En el sitio publicado, normalmente se genera durante el build. |
 | `functions/api/tmdb/[[path]].js` | Proxy seguro de TMDB para Cloudflare Pages. |
-| `functions/unlimplay/[[path]].js` | Proxy del player de UnLimPlay y filtros JavaScript; también contiene controles específicos de TV. |
-| `server.py` | Servidor de desarrollo local, proxy local de TMDB y relay local para UnLimPlay. |
+| `vg-core.novapelis.workers.dev` | Motor de resolución y reproducción: `/v1/sources/*`, `/embed/*`, `/p/<provider>`. Se despliega desde el proyecto `video-gateway`, no desde este repo. |
+| `server.py` | Servidor de desarrollo local y proxy local de TMDB. |
 | `scripts/generate-env-config.mjs` | Lee la URL base de configuración local y genera el JSON de configuración de frontend. No debe copiar una clave TMDB al cliente. |
 | `.env.example` | Plantilla para desarrollo local, sin credenciales reales. |
 | `capacitor.config.json` | Directorio web empaquetado y URL remota configurada para Capacitor. |
@@ -55,45 +55,31 @@ Antes de editar, leer este archivo y los README específicos del área. Confirma
 
 ## Cómo funciona el bloqueo de publicidad
 
-### Por qué existe el proxy
+### Por qué no se incrustan reproductores de terceros
 
-La primera integración intentaba incrustar directamente `https://unlimplay.com/f/embed/...`. En el navegador aparecía el mensaje de que UnLimPlay rechazaba la conexión. Esto suele ser una restricción de embedding/origen y no se resuelve cambiando el botón de reproducción. Se añadió un relay del mismo origen: la página solicita `https://nova-2yi.pages.dev/unlimplay/...`, y la Function pide el recurso externo y lo retransmite.
-
-El proxy también adapta referencias a recursos y cabeceras que impedirían el iframe, incluyendo políticas de frame como `X-Frame-Options` y `Content-Security-Policy` cuando el handler las elimina. Reescribe enlaces y redirecciones del reproductor para que vuelvan a pasar por `/unlimplay`. Así se evita abrir otra página y se mantiene el contexto dentro de CINENOVA. No extrae ni almacena la película: sigue dependiendo del reproductor y de sus servidores externos.
+La integración anterior intentaba incrustar el reproductor de un tercero desde su propio dominio. El navegador rechazaba la conexión por restricciones de embedding/origen y se superponían anuncios. Esa ruta se retiró: ahora el reproductor lo sirve el motor propio `vg-core.novapelis.workers.dev` (`/embed/...`), que resuelve las fuentes con `/v1/sources/*` y solo usa el proxy saneado `/p/<provider>` cuando el título únicamente publica embeds IP-locked. CINENOVA no aloja el vídeo: sigue dependiendo de los CDN de origen, pero el HTML del reproductor y sus peticiones pasan por el gateway.
 
 ### Capas activas de filtrado
 
-**1. Filtro en la respuesta del proxy web (Cloudflare Pages).** `functions/unlimplay/[[path]].js` inyecta `AD_FILTER_SCRIPT` en el HTML del embed. La lista `AD_DOMAINS` contiene dominios conocidos de anuncios/trackers, entre ellos redes de Google, `adnxs`, `popads`, `popcash`, `exoclick`, `juicyads`, `adsterra`, `monetag`, `onclickalgo`, `acscdn`, `taboola`, `outbrain`, `mgid`, `adform`, `rubiconproject`, `pubmatic`, `openx`, `criteo`, `smartadserver`, `propellerads`, `clickadu`, `evadav`, `trafficstars`, `hilltopads`, `adskeeper` y otros enumerados en el archivo fuente. Para la lista exacta y vigente, consultar `AD_DOMAINS` en esa Function; no duplicarla aquí como fuente de verdad.
+**1. Reproductor y filtro del gateway.** El HTML del reproductor y la política de anuncios viven en el proyecto `video-gateway` (`src/player/embed-template.ts` y su configuración de adblock). Este repositorio no los duplica; para cambiar el comportamiento de anuncios hay que editar y desplegar ese proyecto por separado.
 
-El script inyectado, a grandes rasgos:
+**2. Modo de controles para TV.** Cuando el reproductor se solicita con `cn_tv=1`, el gateway sirve la variante de controles para control remoto: foco, flechas, OK y barra de progreso. No es una capa de filtrado publicitario.
 
-- Clasifica URLs por hostname y bloquea los dominios conocidos y sus subdominios.
-- Envuelve `fetch` y devuelve una respuesta vacía/bloqueada para destinos identificados como anuncios.
-- Intercepta solicitudes `XMLHttpRequest` y las corta cuando coinciden.
-- Intercepta asignaciones de `src`/`href` mediante `setAttribute`, y evita destinos bloqueados.
-- Bloquea ventanas emergentes con `window.open` y cancela clics en enlaces que apuntan a esos dominios.
-- Comprueba periódicamente si el reproductor ofrece un botón de saltar anuncio (`#btn-skip`) y lo activa cuando está habilitado y el contador indica que se puede saltar.
-- Oculta selectores concretos del logotipo del reproductor (`.ulp-logo-img` y `.ulp-logo-svg`). El filtro no debe describirse como una garantía de ocultar cualquier texto, marca o patrocinio: el HTML/CSS de terceros puede cambiar.
-
-El clasificador deja pasar extensiones de medios habituales (`.m3u8`, `.mp4`, `.ts`, `.vtt`) para no cortar el vídeo y los subtítulos por error. Por eso un anuncio servido como segmento de vídeo o desde el mismo host que el contenido puede pasar el filtro.
-
-**2. Modo de controles para TV.** Si el embed se solicita con `cn_tv=1`, la Function añade `PLAYER_REMOTE_SCRIPT` y `TV_PLAYER_CONTROLS_SCRIPT` además del filtro común y quita `cn_tv` antes de solicitar el recurso upstream. El primero recibe mensajes del documento padre para enfocar/reenviar teclas; el segundo ajusta controles del player (por ejemplo, oculta algunos controles redundantes y mejora el foco de la barra de progreso con flechas). Esto es para navegación de control remoto, no es una capa adicional de filtrado publicitario.
-
-**3. Filtro nativo Android.** `android-capacitor/app/src/main/java/com/nova/cinenova/MainActivity.java` usa `WebViewClient.shouldInterceptRequest` para cortar solicitudes cuyos hosts están en su propia lista `AD_HOSTS`. Deja pasar los hosts de UnLimPlay y tipos de recurso de medios reconocidos para evitar romper la reproducción. También desactiva ventanas múltiples y aperturas automáticas de ventanas JavaScript. Es una capa complementaria dentro de ese WebView, no modifica Chrome ni otros navegadores.
+**3. Filtro nativo Android.** `android-capacitor/app/src/main/java/com/nova/cinenova/MainActivity.java` usa `WebViewClient.shouldInterceptRequest` para cortar solicitudes cuyos hosts están en su propia lista `AD_HOSTS`. Deja pasar los hosts del gateway y los tipos de recurso de medios reconocidos para evitar romper la reproducción. También desactiva ventanas múltiples y aperturas automáticas de ventanas JavaScript. Es una capa complementaria dentro de ese WebView, no modifica Chrome ni otros navegadores.
 
 ### Qué bloquea y qué no garantiza
 
-Esto es un filtro por listas de dominios y comportamiento del player, no un bloqueador universal de red ni una extensión DNS. Puede reducir anuncios y popups identificables, pero no garantiza eliminar todos los anuncios. UnLimPlay puede cambiar scripts, dominios, rutas, reproductores o servir publicidad desde el mismo host que vídeo; los servidores anidados también pueden tener otra política. Una petición bloqueada en un punto puede romper el reproductor, así que toda nueva regla debe probarse tanto con película como con episodio, en navegador y en TV cuando aplique.
+Esto es un filtro por listas de dominios y comportamiento del reproductor, no un bloqueador universal de red ni una extensión DNS. Puede reducir anuncios y popups identificables, pero no garantiza eliminar todos los anuncios. Los proveedores pueden cambiar scripts, dominios, rutas o servir publicidad desde el mismo host que el vídeo; los servidores anidados también pueden tener otra política. Una petición bloqueada en un punto puede romper el reproductor, así que toda nueva regla debe probarse tanto con película como con episodio, en navegador y en TV cuando aplique.
 
-La extensión local del navegador es independiente y queda fuera del alcance de mantenimiento por instrucción del usuario. No pedir que el visitante instale un lanzador o extensión para que funcione la web; la web usa su propio proxy Pages.
+La extensión local del navegador es independiente y queda fuera del alcance de mantenimiento por instrucción del usuario. No pedir que el visitante instale un lanzador o extensión para que funcione la web; la web usa el reproductor del gateway.
 
 ### Cómo mantener el filtro de forma segura
 
-1. Inspeccionar `AD_DOMAINS`, `isAd`, `AD_FILTER_SCRIPT`, `PLAYER_REMOTE_SCRIPT` y `TV_PLAYER_CONTROLS_SCRIPT` en `functions/unlimplay/[[path]].js`.
-2. Para Android nativo, revisar `AD_HOSTS` y `shouldInterceptRequest` en `MainActivity.java`. Las listas no son idénticas: el filtro de Pages y el nativo tienen capacidades y alcances diferentes.
-3. Si se agrega un dominio, bloquear sólo el host confirmado como anuncio, no el dominio base de UnLimPlay ni un CDN compartido de vídeo.
+1. Para cambios de anuncios o del HTML del reproductor, editar y desplegar `video-gateway`; no parchear `web/`.
+2. Para Android nativo, revisar `AD_HOSTS` y `shouldInterceptRequest` en `MainActivity.java`. Las listas del gateway y la nativa no son idénticas: tienen capacidades y alcances diferentes.
+3. Si se agrega un dominio, bloquear sólo el host confirmado como anuncio, no el host del gateway ni un CDN compartido de vídeo.
 4. Comprobar que audio/vídeo, subtítulos, cambio de episodio, controles D-pad y botón Atrás siguen operativos.
-5. Publicar a Pages y comprobar la URL de producción. La vista previa de un commit es otra URL; puede comportarse distinto a producción.
+5. Desplegar y comprobar la URL de producción. La vista previa de un commit es otra URL; puede comportarse distinto a producción.
 
 ## TMDB, `.env` y secretos
 
@@ -119,7 +105,7 @@ Desde la raíz correcta (`C:\proyectos\nova` en el equipo del usuario):
 python server.py --host 127.0.0.1 --port 8000
 ```
 
-Abrir `http://127.0.0.1:8000/web/`. El servidor local expone la interfaz y los endpoints de desarrollo `/api/tmdb/` y `/unlimplay/`; lee variables del entorno y, si existe, `.env`. Mantenerlo limitado a localhost salvo que se configure una exposición deliberada y protegida.
+Abrir `http://127.0.0.1:8000/web/`. El servidor local expone la interfaz y el endpoint de desarrollo `/api/tmdb/`; lee variables del entorno y, si existe, `.env`. El reproductor apunta al gateway (`CINENOVA_VIDEO_GATEWAY_URL`), no a `server.py`. Mantenerlo limitado a localhost salvo que se configure una exposición deliberada y protegida.
 
 También hay scripts npm para preparar configuración y sincronizar Capacitor:
 
@@ -163,9 +149,9 @@ El usuario ya indicó que desea mantener esta experiencia de actualizaciones rem
 
 ### Reproducción y control remoto
 
-En TV, el botón de reproducir abre una capa de reproductor a pantalla completa y al salir se cierra. `MainActivity.java` activa el modo inmersivo/orientación y gestiona la vista fullscreen de WebView. El puente nativo `TvRemoteBridge` expone detección del dispositivo y fullscreen. Durante reproducción, `dispatchKeyEvent` convierte flechas del control, Enter/centro y play/pause en acciones que la interfaz puede recibir; el JavaScript de la página reenvía mensajes al iframe UnLimPlay. La variante `cn_tv=1` activa ajustes específicos del reproductor a través de Pages.
+En TV, el botón de reproducir abre una capa de reproductor a pantalla completa y al salir se cierra. `MainActivity.java` activa el modo inmersivo/orientación y gestiona la vista fullscreen de WebView. El puente nativo `TvRemoteBridge` expone detección del dispositivo y fullscreen. Durante reproducción, `dispatchKeyEvent` convierte flechas del control, Enter/centro y play/pause en acciones que la interfaz puede recibir; el JavaScript de la página reenvía los eventos al reproductor del gateway. La variante `cn_tv=1` activa los ajustes específicos de TV del gateway.
 
-La navegación y el iframe de un tercero pueden variar según modelo de TV, firmware, versión de WebView y cambios en UnLimPlay. No considerar el soporte de flechas universalmente validado sólo porque compile: probar en un dispositivo real, incluyendo foco, seek, play/pause, episodio siguiente y Atrás.
+La navegación del reproductor y la disponibilidad de las fuentes pueden variar según modelo de TV, firmware, versión de WebView y cambios en los proveedores. No considerar el soporte de flechas universalmente validado sólo porque compile: probar en un dispositivo real, incluyendo foco, seek, play/pause, episodio siguiente y Atrás.
 
 ### Sincronizar y compilar
 
@@ -196,7 +182,7 @@ Esta sección recoge decisiones del historial y su implementación actual. No us
 
 | Problema observado | Causa/contexto | Solución incorporada / cómo verificar |
 |---|---|---|
-| El navegador decía que `unlimplay.com` rechazó la conexión. | El embed directo de origen externo no era aceptado en ese contexto. | Relay de mismo origen `/unlimplay/` en Pages y servidor local; reescritura de URL/cabeceras/redirecciones. Verificar que `web/index.html` usa `unlimplayUrl` y que Pages ejecuta `functions/unlimplay`. |
+| El navegador rechazaba el reproductor incrustado de un tercero. | El embed directo de origen externo no era aceptado en ese contexto y añadía anuncios. | Se retiró el proxy y el iframe externos: el reproductor se sirve desde `vg-core.novapelis.workers.dev` (`/embed/...`). Verificar que `web/app.js` usa `gatewayEmbedSrc` y que `MainActivity.java` resuelve `/v1/sources/*`. |
 | La app reproducía, pero aparecían varios anuncios; la web tenía un comportamiento distinto. | Android tenía un interceptor nativo; la web no compartía ese filtro. Además, los anuncios usan dominios que cambian. | Filtro inyectado en el HTML por el proxy web y filtro adicional nativo Android. Son capas diferentes y no universales; revisar listas y probar producción. |
 | A veces el player aparecía repetido/anidado o la reproducción no quedaba a pantalla completa. | Navegación dentro del iframe/proxy y presentación de player en la interfaz app no estaban coordinadas. | UI app abre un overlay sólo al pulsar Play; el código nativo gestiona fullscreen y Atrás; el relay reescribe referencias del player. Verificar botón Atrás y modelo de TV concreto. |
 | Flechas del control no manejaban el reproductor o el foco se perdía. | Las teclas del mando deben atravesar Android → página → iframe de otro contexto. | Puente Java `dispatchKeyEvent`, función JS de forwarding, listeners `cinenova-player-*` y scripts TV del proxy. Si falla, comprobar que se usa URL Pages actual, query `cn_tv=1`, iframe servido vía proxy y app con el `MainActivity` reciente. |
@@ -212,8 +198,8 @@ Esta sección recoge decisiones del historial y su implementación actual. No us
 | Síntoma | Revisar en este orden |
 |---|---|
 | Catálogo dice “No se pudo cargar esta sección” | 1) abrir `/api/tmdb/...` en producción y ver status; 2) secret `TMDB_API_KEY` para Production; 3) deployment commit/branch; 4) `apiBaseUrl`; 5) CORS/origen si la consola indica CORS. No pegar la key en el frontend. |
-| El iframe muestra rechazo de conexión | Confirmar que la URL comienza en el dominio CINENOVA bajo `/unlimplay/`, no `unlimplay.com` directo; revisar estado de la Pages Function, redirects y salida de proxy. |
-| Persisten anuncios | Identificar hostname desde DevTools/Network si es posible; confirmar que la solicitud pasa por `/unlimplay`; comparar host con `AD_DOMAINS` y `AD_HOSTS`; distinguir anuncio servido como `.m3u8/.ts/.mp4` o desde host compartido. Agregar reglas pequeñas y volver a probar reproducción. |
+| El reproductor muestra rechazo de conexión o pantalla negra | Confirmar que la URL apunta a `vg-core.novapelis.workers.dev/embed/...`, revisar la respuesta de `/v1/sources/*` con la `x-api-key` correcta y, en Android, que `MainActivity.java` entregó `directStream`. |
+| Persisten anuncios | Identificar el hostname desde DevTools/Network; distinguir anuncio servido como `.m3u8/.ts/.mp4` o desde un host compartido. Revisar la configuración de adblock del proyecto `video-gateway` y `AD_HOSTS` en `MainActivity.java`; agregar reglas pequeñas y volver a probar reproducción. |
 | Producción conserva código viejo | Confirmar que el deployment de producción usa el SHA esperado; no confundir preview URL, Pages URL y Worker antiguo; revisar build y caché. |
 | TV no responde con flechas dentro del vídeo | Confirmar app `android-capacitor` actual; `cn_tv=1`; proxy Pages actual; fullscreen nativo activo; revisar enfoque/teclas y probar con mando real. |
 | La web local no reproduce igual que producción | El servidor local y Pages no son idénticos; la variante local puede no incluir scripts específicos TV. Comparar la Function desplegada y el script de `server.py`. |
@@ -222,10 +208,10 @@ Esta sección recoge decisiones del historial y su implementación actual. No us
 ## Reglas de continuidad para la próxima IA
 
 1. Empezar en `C:\proyectos\nova` y leer este README, `web/README.md` y `android-capacitor/README.md` según el tema. No explorar todas las carpetas indiscriminadamente en cada cambio.
-2. Tratar `functions/unlimplay/[[path]].js`, `MainActivity.java` y `web/index.html` como las fuentes de verdad para sus respectivas capas; confirmar siempre con el código del checkout.
+2. Tratar `MainActivity.java`, `web/app.js`, `web/index.html` y la configuración del gateway como las fuentes de verdad para sus respectivas capas; confirmar siempre con el código del checkout.
 3. No modificar `chrome-unlimplay-adblock/`: el usuario pidió que se deje intacta.
 4. No filtrar ni copiar `TMDB_API_KEY` a frontend, APK, archivos de configuración públicos, logs o commits.
-5. Mantener el reproductor detrás de `/unlimplay/`; no volver a usar un iframe directo de UnLimPlay sin comprobar compatibilidad y cambios de seguridad.
+5. Mantener la reproducción en el motor propio (`/embed/...` y `/v1/sources/*`); no reintroducir iframes de reproductores de terceros.
 6. Recordar que la lista de dominios de anuncios es una mitigación que necesita mantenimiento y que excepciones de medios son intencionales para no romper playback.
 7. Distinguir Pages producción (`nova-2yi.pages.dev`) de previews y del Worker legado. Antes de concluir que un cambio no se desplegó, comparar SHA, rama y entorno.
 8. Distinguir cambios web remotos de cambios nativos Android. La actualización remota actual depende de `server.url` y de conexión; no anunciarla como updater OTA firmado.

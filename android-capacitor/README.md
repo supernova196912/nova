@@ -11,10 +11,10 @@ La aplicación Android empaqueta la interfaz que vive en `web/`. El código nati
 ## Funciones
 
 - Interfaz adaptable a celular táctil y Android TV.
-- En TV, menú lateral completo y navegación con cruceta; al reproducir, el foco pasa al iframe y las flechas/OK quedan disponibles para los controles del reproductor.
+- En TV, menú lateral completo y navegación con cruceta; al reproducir, el foco pasa al reproductor del gateway y las flechas/OK quedan disponibles para sus controles.
 - La sección Infantil combina películas familiares, series infantiles, animación familiar y dibujos animados, con contenido adulto excluido en las consultas.
 - Al reproducir en celular o TV, el video ocupa la pantalla en horizontal e inmersivo; Atrás sale del reproductor y restaura la orientación.
-- Reproducción integrada de UnLimPlay.
+- Reproducción con el motor propio `vg-core.novapelis.workers.dev`: `MainActivity.java` consulta `/v1/sources/*` y entrega el primer `hls`/`mp4` (LAT por defecto) sin abrir WebView; solo los embeds IP-locked pasan por el proxy saneado `/p/<provider>` en un WebView oculto.
 - La app intercepta solicitudes a una lista de dominios publicitarios conocidos dentro de su WebView. El filtrado puede requerir mantenimiento si el reproductor cambia los dominios usados.
 - La APK incluye los archivos web sincronizados al momento de compilar.
 - No solicita ni guarda una API key TMDB. Las llamadas al catálogo van al backend de Cloudflare Pages.
@@ -144,7 +144,7 @@ Comprueba que `CINENOVA_API_BASE_URL` apunte al dominio activo de Cloudflare Pag
 
 ### El reproductor no abre o cambió la publicidad
 
-Comprueba la conexión del dispositivo. El filtrado nativo solo bloquea los hosts incluidos en `MainActivity.java`; los cambios en los dominios o el reproductor de UnLimPlay pueden requerir actualizar ese código y recompilar.
+Comprueba la conexión del dispositivo y que `CINENOVA_VIDEO_GATEWAY_URL` apunte a `https://vg-core.novapelis.workers.dev`. El filtrado nativo solo bloquea los hosts incluidos en `MainActivity.java`; si el gateway cambia de host o un proveedor agrega embeds nuevos, hay que actualizar ese código y recompilar.
 
 ## Archivos principales
 
@@ -154,5 +154,5 @@ Comprueba la conexión del dispositivo. El filtrado nativo solo bloquea los host
 - `android-capacitor/app/src/main/AndroidManifest.xml`: actividades y entradas de lanzamiento para Android y Android TV.
 - `web/`: interfaz compartida con la versión web.
 - `functions/api/tmdb/[[path]].js`: Function de Cloudflare que consulta TMDB sin revelar la clave.
-- `functions/unlimplay/[[path]].js`: Function de Cloudflare usada por el reproductor y sus ajustes visuales.
+- `video-gateway`: proyecto externo que publica el motor `vg-core.novapelis.workers.dev` (`/v1/sources/*`, `/embed/*`, `/p/<provider>`). No se edita desde este repositorio.
 - `web/README.md`: guía completa de la versión web y del servidor local.

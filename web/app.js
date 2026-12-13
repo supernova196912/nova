@@ -1734,7 +1734,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   $(".player-next-ep-btn")?.setAttribute("hidden","");
   playerSources = [];
   playerSourceId = String(store.get(PLAYER_SOURCE_KEY, "") || "");
-  pendingPlayerServerFocus = true;
+  pendingPlayerServerFocus = !isTvMode;
   playerOpenedAt = Date.now();
   isServerMenuOpen = false;
   clearTimeout(playerHudTimer); playerHudTimer = 0;
@@ -1761,7 +1761,8 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     player.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
     const frame = document.createElement("iframe");
     frame.title = "Reproductor de video"; frame.tabIndex = 0; frame.width = "100%"; frame.height = "100%"; frame.setAttribute("frameborder", "0"); frame.allowFullscreen = true;
-    frame.allow = "autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback"; frame.referrerPolicy = "origin";
+    frame.setAttribute("tabindex", "0");
+    frame.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture"; frame.referrerPolicy = "origin";
     frame.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
     try { frame.focus({preventScroll:true}); } catch(e) {}
     const loader = createPlayerLoader();
@@ -2267,6 +2268,7 @@ function playEpisodeCardDirect(card, event){
 }
 function focusPlayerFrame(frame, autoplay = false){
   try{
+    frame.setAttribute("tabindex", "0");
     frame.focus({preventScroll:true}); const win = frame.contentWindow;
     if (frame.dataset.gatewayPlayer === "1"){
       try { win?.postMessage({type:"cinenova-show-controls"}, "*"); } catch(e){}
@@ -2340,6 +2342,59 @@ function installSameOriginPlayerBridge(doc, win){
     if(child.dataset.cinenovaObserved)return; child.dataset.cinenovaObserved="1"; installFrame(child);
   })).observe(doc.documentElement,{childList:true,subtree:true});
 }
+function normalizeTvPlayerKey(rawKey){
+  const key = String(rawKey ?? "");
+  const map = {
+    "DPAD_CENTER":"Enter","DPAD_ENTER":"Enter","OK":"Enter","KEYCODE_ENTER":"Enter","Enter":"Enter","23":"Enter","66":"Enter",
+    "DPAD_UP":"ArrowUp","KEYCODE_DPAD_UP":"ArrowUp","ArrowUp":"ArrowUp","19":"ArrowUp",
+    "DPAD_DOWN":"ArrowDown","KEYCODE_DPAD_DOWN":"ArrowDown","ArrowDown":"ArrowDown","20":"ArrowDown",
+    "DPAD_LEFT":"ArrowLeft","KEYCODE_DPAD_LEFT":"ArrowLeft","ArrowLeft":"ArrowLeft","21":"ArrowLeft",
+    "DPAD_RIGHT":"ArrowRight","KEYCODE_DPAD_RIGHT":"ArrowRight","ArrowRight":"ArrowRight","22":"ArrowRight",
+    "KEYCODE_MEDIA_PLAY_PAUSE":"MediaPlayPause","MEDIA_PLAY_PAUSE":"MediaPlayPause","MediaPlayPause":"MediaPlayPause","85":"MediaPlayPause",
+    "KEYCODE_BACK":"Escape","Back":"Escape","GoBack":"Escape","BrowserBack":"Escape","Escape":"Escape","4":"Escape",
+    "Backspace":"Backspace",
+    "Space":" ","Spacebar":" "," ":" "
+  };
+  return map[key] || key;
+}
+let playerKeyClosing = false;
+function activePlayerSurface(){
+  const player = $(".player-frame.player-fullscreen") || $(".app-player-overlay");
+  if (!player || !player.getClientRects().length) return null;
+  const frame = $("iframe", player);
+  if (!frame || !frame.getClientRects().length) return null;
+  return player;
+}
+function focusPlayerIframe(frame){
+  if (!frame) return;
+  try { frame.setAttribute("tabindex", "0"); frame.focus({preventScroll:true}); } catch(e){}
+}
+/**
+ * Captura global del control remoto mientras el reproductor está abierto.
+ * Ninguna tecla debe llegar al catálogo TV: todas se envían al iframe del gateway.
+ */
+function forwardPlayerRemoteKey(rawKey, event){
+  const player = activePlayerSurface();
+  if (!player) return false;
+  const key = normalizeTvPlayerKey(rawKey);
+  if (key === "Escape" || key === "Backspace"){
+    event?.preventDefault?.(); event?.stopImmediatePropagation?.();
+    if (!playerKeyClosing){
+      playerKeyClosing = true;
+      exitPlayerFullscreen();
+      setTimeout(() => { playerKeyClosing = false; }, 800);
+    }
+    return true;
+  }
+  if (!["Enter"," ","MediaPlayPause","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(key)) return false;
+  event?.preventDefault?.(); event?.stopImmediatePropagation?.();
+  const frame = $("iframe", player);
+  focusPlayerIframe(frame);
+  const keyForPlayer = key === "Space" ? " " : key;
+  try { frame?.contentWindow?.postMessage({type:"cinenova-player-key", key:keyForPlayer}, "*"); } catch(e){}
+  showPlayerHud(keyForPlayer);
+  return true;
+}
 function handleFullscreenPlayerKey(key, player, event){
   if (!player || player.classList.contains("offline-player-overlay")) return false;
   if (!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Enter"," ","Space","MediaPlayPause"].includes(key)) return false;
@@ -2368,7 +2423,9 @@ function handlePlayerHudKey(key, player, event){
   }
   return true;
 }
-window.cinenovaForwardPlayerKey = key => {
+window.cinenovaForwardPlayerKey = rawKey => {
+  const key = normalizeTvPlayerKey(rawKey);
+  if (forwardPlayerRemoteKey(key)) return true;
   if (handlePlayerHudKeyCore(key)) return true;
   const player = $(".player-frame.player-fullscreen");
   const gatewayFrame = player?.dataset.gatewayPlayer === "1" ? $("iframe", player) : null;
@@ -2719,6 +2776,10 @@ function focusFirstTvContent(options = {}){
   };
   requestAnimationFrame(() => attempt(0));
 }
+// Control remoto del reproductor: captura todas las teclas antes que el catálogo TV.
+window.addEventListener("keydown", e => {
+  if (forwardPlayerRemoteKey(e.key, e)) return;
+}, true);
 const suppressFullscreenSpace = e => {
   const player = $(".player-frame.player-fullscreen");
   if (!player || !(e.key === " " || e.code === "Space")) return;

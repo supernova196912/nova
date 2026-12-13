@@ -693,7 +693,10 @@ public class MainActivity extends BridgeActivity {
                 case KeyEvent.KEYCODE_DPAD_DOWN: playerKey = "ArrowDown"; break;
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER: playerKey = "Enter"; break;
-                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: playerKey = " "; break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: playerKey = "MediaPlayPause"; break;
+                case KeyEvent.KEYCODE_BACK:
+                    if (playerFullscreenActive) playerKey = "Escape";
+                    break;
                 default: break;
             }
             if (playerKey != null) {

@@ -276,13 +276,68 @@ public class MainActivity extends BridgeActivity {
         StreamInfo direct;
         String filemoon;
         final List<String> embeds = new ArrayList<>();
+        final List<Integer> embedRanks = new ArrayList<>();
+
+        /** Inserta el embed respetando Vimeos/LAT primero, luego el resto. */
+        void addEmbed(String url, int rank) {
+            int index = 0;
+            while (index < embedRanks.size() && embedRanks.get(index) <= rank) index += 1;
+            embeds.add(index, url);
+            embedRanks.add(index, rank);
+        }
+    }
+
+    /** Prioridad de embeds: Vimeos LAT (0), Vimeos (1), otro LAT (2), resto (3). */
+    private static int embedRank(JSONObject candidate, String url) {
+        String host = "";
+        try {
+            host = Uri.parse(url).getHost();
+        } catch (Exception ignored) {
+            // URL sin host.
+        }
+        String haystack = (candidate.optString("server", "") + " "
+            + candidate.optString("provider", "") + " " + (host == null ? "" : host))
+            .toLowerCase(Locale.ROOT);
+        boolean vimeos = haystack.contains("vimeos");
+        boolean lat = "LAT".equalsIgnoreCase(candidate.optString("language", ""));
+        if (vimeos && lat) return 0;
+        if (vimeos) return 1;
+        return lat ? 2 : 3;
+    }
+
+    private static boolean isHttpUrl(String value) {
+        String text = value == null ? "" : value.trim();
+        return text.startsWith("http://") || text.startsWith("https://");
+    }
+
+    /**
+     * URL real del embed para el WebView oculto. Prioriza `directUrl`; si solo
+     * viene el proxy /p/&lt;provider&gt;?u=..., recupera el `u=` original (el proxy
+     * usaría la IP del Worker y los segmentos responderían 403). Un /p/ sin `u=`
+     * se descarta.
+     */
+    private String directEmbedUrlOf(JSONObject candidate, String origin) {
+        String direct = candidate.optString("directUrl", "").trim();
+        if (isHttpUrl(direct)) return direct;
+        String absolute = absoluteGatewayUrl(candidate.optString("url", ""), origin);
+        if (!isHttpUrl(absolute)) return "";
+        String original = "";
+        try {
+            original = Uri.parse(absolute).getQueryParameter("u");
+        } catch (Exception ignored) {
+            // URL sin parámetro u=.
+        }
+        if (isHttpUrl(original)) return original.trim();
+        String host = hostOf(absolute);
+        if (isVideoGatewayHost(host) && absolute.contains("/p/")) return "";
+        return absolute;
     }
 
     /**
      * Consulta /v1/sources/* una sola vez. Devuelve el primer candidato hls/mp4
-     * (preferentemente LAT), el embed original de Filemoon (su CDN firma con la IP
-     * del cliente) y los embeds saneados del gateway (/p/&lt;provider&gt;?u=...), que
-     * se cargan en el WebView oculto solo cuando no hay stream directo.
+     * (preferentemente LAT), el embed original de Filemoon y los embeds directos
+     * (directUrl) ordenados con Vimeos LAT primero. Los embeds se cargan en el
+     * WebView oculto solo cuando no hay stream directo.
      */
     private GatewaySources resolveGatewaySources(String tmdbId, boolean tv, int season, int episode,
                                                  int connectTimeoutMs, int readTimeoutMs) {
@@ -333,11 +388,9 @@ public class MainActivity extends BridgeActivity {
                 }
                 String kind = candidate.optString("kind", "").toLowerCase(Locale.ROOT);
                 if ("embed".equals(kind)) {
-                    String proxyUrl = absoluteGatewayUrl(candidate.optString("url", ""), origin);
-                    if (!proxyUrl.isEmpty() && !sources.embeds.contains(proxyUrl)) {
-                        boolean latinoEmbed = "LAT".equalsIgnoreCase(candidate.optString("language", ""));
-                        if (latinoEmbed) sources.embeds.add(0, proxyUrl);
-                        else sources.embeds.add(proxyUrl);
+                    String embedUrl = directEmbedUrlOf(candidate, origin);
+                    if (!embedUrl.isEmpty() && !sources.embeds.contains(embedUrl)) {
+                        sources.addEmbed(embedUrl, embedRank(candidate, embedUrl));
                     }
                     continue;
                 }
@@ -361,7 +414,8 @@ public class MainActivity extends BridgeActivity {
                 Log.d("CinenovaGateway", "Embed Filemoon para extracción local: " + sources.filemoon);
             }
             if (!sources.embeds.isEmpty()) {
-                Log.d("CinenovaGateway", "Embeds saneados del gateway para " + id + ": " + sources.embeds.size());
+                Log.d("CinenovaGateway", "Embeds directos del gateway para " + id + ": " + sources.embeds.size()
+                    + " (primero: " + sources.embeds.get(0) + ")");
             }
             return sources;
         } catch (Exception error) {
@@ -713,9 +767,9 @@ public class MainActivity extends BridgeActivity {
 
     /**
      * Reproducción en vivo sin iframes de terceros: consulta /v1/sources y entrega el
-     * stream directo (hls/mp4) al reproductor nativo sin abrir ningún WebView. Solo si
-     * el título únicamente publica embeds IP-locked se usa el WebView oculto con el
-     * proxy /p/&lt;provider&gt; del gateway para capturar el .m3u8/.mp4 real.
+     * stream directo (hls/mp4) al reproductor nativo sin abrir ningún WebView. Si el
+     * título solo publica embeds IP-locked, carga su directUrl en el WebView oculto
+     * (IP residencial del dispositivo) para capturar el .m3u8/.mp4 real, sin anuncios.
      */
     private final class LiveStreamBridge {
         private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -754,15 +808,18 @@ public class MainActivity extends BridgeActivity {
                 if (!explicit.isEmpty()) {
                     targets.add(explicit);
                 } else {
-                    GatewaySources sources = resolveGatewaySources(numericId, tv, s, e, 2000, 2500);
+                    GatewaySources sources = resolveGatewaySources(numericId, tv, s, e, 3000, 8000);
                     if (!id.equals(currentItemId)) return;
                     // Camino preferente: stream hls/mp4 del motor propio, sin WebView.
                     if (sources.direct != null) {
                         deliverLive(id, sources.direct);
                         return;
                     }
-                    if (sources.filemoon != null) targets.add(sources.filemoon);
+                    // Embeds directos ordenados (Vimeos LAT primero) y Filemoon al final.
                     targets.addAll(sources.embeds);
+                    if (sources.filemoon != null && !targets.contains(sources.filemoon)) {
+                        targets.add(sources.filemoon);
+                    }
                 }
                 for (String target : targets) {
                     if (!id.equals(currentItemId)) return;
@@ -781,7 +838,7 @@ public class MainActivity extends BridgeActivity {
         /** Ejecuta un intento de extracción y mantiene `current` para poder cancelarlo. */
         private StreamInfo extractLiveTarget(String id, String target) {
             LiveProbeBridge probeBridge = new LiveProbeBridge(id, target);
-            StreamExtractor extractor = new StreamExtractor(id, "", "", 12000L, true, probeBridge);
+            StreamExtractor extractor = new StreamExtractor(id, "", "", 9000L, true, probeBridge);
             probeBridge.extractor = extractor;
             current = extractor;
             try {
@@ -821,8 +878,10 @@ public class MainActivity extends BridgeActivity {
                     Log.d("CinenovaLive", "Stream capturado servido en loopback para " + id);
                 }
             }
-            // Un manifiesto del propio gateway ya trae su referer en r=; no se re-envuelve.
-            String referer = gatewayStream || info.referer == null ? "" : info.referer.trim();
+            // Nunca se re-envuelve un stream capturado por el proxy del gateway: el
+            // manifiesto va firmado con la IP del dispositivo (teléfono/TV) y usar el
+            // Worker lo rompería. El loopback local ya adjunta Referer/Cookie.
+            String referer = "";
             Log.d("CinenovaLive", "Stream en vivo resuelto (" + info.streamType + ") para " + id);
             notifyJs("window.__onCinenovaLiveStreamResolved&&window.__onCinenovaLiveStreamResolved("
                 + JSONObject.quote(id) + "," + JSONObject.quote(streamUrl) + ","
@@ -2218,14 +2277,14 @@ public class MainActivity extends BridgeActivity {
                         String.valueOf(tmdbId), "tv".equals(mediaType), season, episode, 5000, 6000);
                     String filemoon = explicitFilemoon;
                     if (filemoon.isEmpty() && sources.filemoon != null) filemoon = sources.filemoon;
+                    // Camino preferente: stream hls/mp4 del motor propio, sin WebView.
+                    if (sources.direct != null && beginDetectedDownload(pending, sources.direct)) return;
                     if (!filemoon.isEmpty()) {
                         Log.d("CinenovaVault", "Filemoon local para descarga: " + filemoon);
                         StreamInfo local = extractWithProbe(itemId, filemoon, "", "");
                         if (local != null && beginDetectedDownload(pending, local)) return;
                     }
-                    // Camino preferente: stream hls/mp4 del motor propio, sin WebView.
-                    if (sources.direct != null && beginDetectedDownload(pending, sources.direct)) return;
-                    // Solo para embeds IP-locked: /p/<provider> saneado por el gateway.
+                    // Embeds directos IP-locked ordenados (Vimeos LAT primero).
                     for (String embed : sources.embeds) {
                         StreamInfo embedded = extractWithProbe(itemId, embed, "", "");
                         if (embedded != null && beginDetectedDownload(pending, embedded)) return;

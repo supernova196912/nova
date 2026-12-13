@@ -1121,8 +1121,8 @@ public class MainActivity extends BridgeActivity {
                 int code = 0;
                 for (int hop = 0; hop < 5; hop += 1) {
                     link = (HttpURLConnection) current.openConnection();
-                    link.setConnectTimeout(15000);
-                    link.setReadTimeout(20000);
+                    link.setConnectTimeout(10000);
+                    link.setReadTimeout(15000);
                     link.setInstanceFollowRedirects(false);
                     link.setRequestMethod(head ? "HEAD" : "GET");
                     applyHeaders(link, session, range);
@@ -1186,6 +1186,10 @@ public class MainActivity extends BridgeActivity {
                     byte[] chunk = new byte[8192];
                     int read;
                     while ((read = input.read(chunk)) != -1) out.write(chunk, 0, read);
+                } catch (IOException clientAborted) {
+                    // Hls.js/<video> cerró el socket al abortar un salto: liberar conexión
+                    // y ancho de banda al instante (disconnect() corre en el finally externo).
+                    return;
                 }
                 out.flush();
             } finally {

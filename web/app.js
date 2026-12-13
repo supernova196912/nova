@@ -1965,10 +1965,13 @@ function tvUpdateTime(){
   const video = state.video;
   const duration = Number(video.duration);
   const finite = isFinite(duration) && duration > 0;
+  // Salto pendiente: refleja el tiempo objetivo, no el currentTime real.
+  const pending = state.pendingSeekActive ? (Number(state.pendingSeekTime) || 0) : null;
+  const shown = pending != null ? pending : Number(video.currentTime);
   const time = $("#tvPlTime");
-  if (time) time.textContent = `${tvFmtTime(video.currentTime)} / ${finite ? tvFmtTime(duration) : "--:--"}`;
+  if (time) time.textContent = `${tvFmtTime(shown)} / ${finite ? tvFmtTime(duration) : "--:--"}`;
   const seek = $("#tvPlSeek");
-  if (seek && finite && !state.seeking) seek.value = String(Math.round((Number(video.currentTime) / duration) * 1000));
+  if (seek && finite && !state.seeking) seek.value = String(Math.round((shown / duration) * 1000));
   const playState = $("#tvPlState");
   if (playState) playState.textContent = video.paused ? "❚❚" : "▶";
 }
@@ -2133,14 +2136,41 @@ function tvMoveServerMenuFocus(direction){
   try { next?.focus({preventScroll:true}); next?.scrollIntoView?.({block:"nearest"}); } catch(e){}
 }
 
+/** Cancela un salto pendiente sin aplicarlo (cambio de fuente, slider o cierre). */
+function tvCancelPendingSeek(state){
+  if (!state) return;
+  clearTimeout(state.seekCommitTimer);
+  state.seekCommitTimer = 0;
+  state.pendingSeekActive = false;
+  state.pendingSeekTime = 0;
+}
+
+/**
+ * Salto agrupado (debounce): acumula el tiempo objetivo mientras el usuario
+ * mantiene la flecha y aplica video.currentTime una sola vez, 260 ms después
+ * de soltar, para que Hls.js no aborte y reinicie peticiones sin parar.
+ */
 function tvSeek(delta){
   const state = tvPlayer;
   if (!state) return;
   const video = state.video;
   const duration = Number(video.duration);
-  let next = (Number(video.currentTime) || 0) + delta;
+  const base = state.pendingSeekActive
+    ? (Number(state.pendingSeekTime) || 0)
+    : (Number(video.currentTime) || 0);
+  let next = base + delta;
   if (isFinite(duration) && duration > 0) next = Math.min(duration - 0.5, next);
-  try { video.currentTime = Math.max(0, next); } catch(e){}
+  state.pendingSeekTime = Math.max(0, next);
+  state.pendingSeekActive = true;
+  clearTimeout(state.seekCommitTimer);
+  state.seekCommitTimer = setTimeout(() => {
+    const live = tvPlayer;
+    if (!live) return;
+    const target = Number(live.pendingSeekTime) || 0;
+    tvCancelPendingSeek(live);
+    try { live.video.currentTime = target; } catch(e){}
+    tvUpdateTime();
+  }, 260);
   tvUpdateTime();
   tvShowBottomBar(2500);
 }
@@ -2200,6 +2230,8 @@ function tvStartVideo(url, kind){
   state.mount = mount;
   state.error = false;
   tvDestroyHlsOf(state);
+  tvCancelPendingSeek(state);
+  clearTimeout(state.seekSpinnerTimer);
   try { video.pause(); } catch(e){}
   tvSetSpinner(state.firstPlay ? "Cargando película…" : "Cambiando servidor…");
   state.firstPlay = false;
@@ -2209,6 +2241,7 @@ function tvStartVideo(url, kind){
     return;
   }
   // HLS siempre con Hls.js y búfer amplio; el proxy local evita CORS/Referer.
+  // Tolerancia alta de reintentos/timeouts para saltos largos fuera del búfer.
   const hls = new window.Hls({
     maxBufferLength: 180,
     maxMaxBufferLength: 300,
@@ -2216,7 +2249,13 @@ function tvStartVideo(url, kind){
     backBufferLength: 30,
     manifestLoadingTimeOut: 15000,
     manifestLoadingMaxRetry: 2,
-    fragLoadingMaxRetry: 2
+    levelLoadingTimeOut: 15000,
+    fragLoadingMaxRetry: 6,
+    fragLoadingRetryDelay: 800,
+    fragLoadingTimeOut: 20000,
+    startFragPrefetch: true,
+    maxBufferHole: 1.5,
+    nudgeMaxRetry: 10
   });
   state.hls = hls;
   hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
@@ -2224,7 +2263,26 @@ function tvStartVideo(url, kind){
     try { video.play().catch(() => {}); } catch(e){}
   });
   hls.on(window.Hls.Events.ERROR, (event, data) => {
-    if (!tvPlayer || tvPlayer.hls !== hls || !data || data.fatal !== true) return;
+    const state = tvPlayer;
+    if (!state || state.hls !== hls || !data) return;
+    const details = String(data.details || "");
+    const known = window.Hls.ErrorDetails || {};
+    if (details === (known.BUFFER_STALLED_ERROR || "bufferStalledError")
+      || details === (known.BUFFER_SEEK_OVER_HOLE || "bufferSeekOverHole")){
+      // Salto largo fuera del búfer cargado: destrabar sin cambiar de servidor,
+      // con 1 s mínimo entre recuperaciones para no martillar peticiones.
+      const now = Date.now();
+      if (now - (state.stallRecoveryAt || 0) >= 1000){
+        state.stallRecoveryAt = now;
+        try { hls.startLoad(); } catch(e){}
+        const video = state.video;
+        if (video && video.readyState < 3 && video.currentTime > 0){
+          try { video.currentTime = video.currentTime + 0.05; } catch(e){}
+        }
+      }
+      return;
+    }
+    if (data.fatal !== true) return;
     tvNextCandidate();
   });
   hls.loadSource(url);
@@ -2279,6 +2337,7 @@ function wireTvPlayerUi(parts){
     const state = tvPlayer;
     if (!state) return;
     state.seeking = true;
+    tvCancelPendingSeek(state);
     const duration = Number(video.duration);
     if (isFinite(duration) && duration > 0){
       try { video.currentTime = (Number(seek.value) / 1000) * duration; } catch(e){}
@@ -2297,9 +2356,31 @@ function wireTvPlayerUi(parts){
   });
   video.addEventListener("timeupdate", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
   video.addEventListener("durationchange", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
+  // Spinner de salto largo: solo si el video queda seeking/waiting > 350 ms.
+  const armSeekSpinner = () => {
+    const state = tvPlayer;
+    if (!state || state.video !== video) return;
+    clearTimeout(state.seekSpinnerTimer);
+    state.seekSpinnerTimer = setTimeout(() => {
+      const live = tvPlayer;
+      if (!live || live.video !== video || live.error) return;
+      if (live.video.seeking || live.video.readyState < 3) tvSetSpinner("Cargando…");
+    }, 350);
+  };
+  const dismissSeekSpinner = () => {
+    const state = tvPlayer;
+    if (!state || state.video !== video) return;
+    clearTimeout(state.seekSpinnerTimer);
+    state.seekSpinnerTimer = 0;
+    if (!state.error) tvHideSpinner();
+  };
+  video.addEventListener("seeking", armSeekSpinner);
+  video.addEventListener("waiting", armSeekSpinner);
+  video.addEventListener("seeked", dismissSeekSpinner);
+  video.addEventListener("canplay", dismissSeekSpinner);
   video.addEventListener("playing", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
-    tvHideSpinner();
+    dismissSeekSpinner();
     tvUpdateTime();
     tvShowBottomBar(3000);
   });
@@ -2348,6 +2429,11 @@ async function openTvPlayerOverlay(opts){
     pendingId: "",
     topTimer: 0,
     bottomTimer: 0,
+    seekCommitTimer: 0,
+    seekSpinnerTimer: 0,
+    pendingSeekActive: false,
+    pendingSeekTime: 0,
+    stallRecoveryAt: 0,
     menuOpen: false,
     seeking: false,
     error: false,
@@ -2383,6 +2469,8 @@ function closeTvPlayer(){
   } catch(e){}
   clearTimeout(state.topTimer);
   clearTimeout(state.bottomTimer);
+  clearTimeout(state.seekCommitTimer);
+  clearTimeout(state.seekSpinnerTimer);
   state.overlay.remove();
   document.body.classList.remove("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(false);

@@ -673,3 +673,89 @@ body.native-app:not(.tv-mode) .download-card { background:#141414; }
 img[src*="eltiopelis" i], a[href*="eltiopelis" i], [class*="watermark" i] {
   display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;
 }
+
+/* ===== TV UI: barra compacta, escenario cinematografico y una categoria ===== */
+body.tv-mode #tvSidebar{
+  width:72px!important;min-width:72px!important;padding:14px 6px!important;gap:0!important;
+  align-items:center;background:linear-gradient(180deg,#07090d 0%,#020305 100%)!important;
+  border-right:1px solid rgba(255,255,255,.08)!important;
+  display:grid!important;grid-template-rows:1fr auto;
+}
+body.tv-mode #tvSidebar .tv-logo{display:none!important}
+body.tv-mode .tv-nav{display:flex;flex-direction:column;gap:8px;width:100%;margin:0;align-self:center}
+body.tv-mode #tvSidebar .tv-link{
+  width:60px!important;min-width:60px!important;height:56px!important;min-height:56px!important;
+  margin:0 auto!important;padding:0!important;justify-content:center!important;gap:0!important;
+  border-radius:14px;border:1px solid transparent;background:transparent;position:relative;
+}
+body.tv-mode #tvSidebar .tv-label{display:none!important;font-size:0!important}
+body.tv-mode #tvSidebar .tv-icon{font-size:24px!important;width:auto!important;line-height:1}
+body.tv-mode #tvSidebar .tv-link.active{background:rgba(229,9,20,.16);border-color:rgba(229,9,20,.42);color:#fff}
+body.tv-mode #tvSidebar .tv-link.active::before{
+  content:"";position:absolute;left:-6px;top:12px;bottom:12px;width:3px;border-radius:3px;
+  background:#e50914;box-shadow:0 0 14px rgba(229,9,20,.7)
+}
+body.tv-mode #tvSidebar .tv-link:focus-visible{
+  outline:3px solid #fff!important;outline-offset:2px!important;
+  box-shadow:0 0 0 5px rgba(229,9,20,.6)!important;background:#e50914!important;color:#fff!important;
+  transform:scale(1.04)
+}
+body.tv-mode #tvSidebar .settings-link{margin:0 0 8px!important}
+body.tv-mode #tvCollapse{display:none!important}
+body.tv-mode main,body.tv-mode #app{margin-left:72px!important;width:calc(100vw - 72px)!important;padding-left:0!important;padding-right:0!important}
+body.tv-mode footer{margin-left:72px!important}
+body.tv-mode #app{position:relative;z-index:2;background:transparent!important}
+body.tv-mode.tv-home-route #app{height:100vh!important;overflow:hidden!important}
+body.tv-mode.tv-cinematic #app{height:100vh!important;overflow-y:auto!important;overflow-x:hidden!important}
+body.tv-mode.tv-home-route{overflow:hidden!important}
+body.tv-mode.tv-home-route footer{display:none!important}
+body.tv-mode.tv-sidebar-collapsed #tvSidebar{width:72px!important;min-width:72px!important}
+body.tv-mode.tv-sidebar-collapsed main,body.tv-mode.tv-sidebar-collapsed #app,body.tv-mode.tv-sidebar-collapsed footer{margin-left:72px!important}
+
+/* Backdrop cinematogr�fico */
+.tv-backdrop,.tv-focus-info{display:none}
+body.tv-mode .tv-backdrop{display:block;position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:#05070b}
+.tv-backdrop-layer{position:absolute;inset:0;background-position:center;background-size:cover;background-repeat:no-repeat;opacity:0;transition:opacity .55s ease;transform:scale(1.02)}
+.tv-backdrop-layer.on{opacity:1}
+body.tv-mode .tv-backdrop::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(90deg,rgba(4,6,10,.97) 0%,rgba(4,6,10,.84) 24%,rgba(4,6,10,.42) 52%,rgba(4,6,10,.18) 75%),
+             linear-gradient(0deg,#05070b 0%,rgba(5,7,11,.78) 26%,rgba(5,7,11,.08) 62%,rgba(5,7,11,.55) 100%);
+}
+body.tv-mode .tv-focus-info{
+  display:block;position:fixed;left:96px;top:26px;z-index:25;
+  width:min(720px,calc(100vw - 140px));pointer-events:none;
+  opacity:0;transform:translateY(8px);transition:opacity .35s ease,transform .35s ease;
+  text-shadow:0 2px 18px rgba(0,0,0,.78)
+}
+body.tv-mode .tv-focus-info.visible{opacity:1;transform:none}
+body.tv-mode .tv-focus-info h1{margin:0 0 8px;font-size:clamp(28px,3.2vw,44px);line-height:1.06;font-weight:800;letter-spacing:-.02em;color:#fff}
+body.tv-mode .tv-focus-meta{font-size:clamp(12px,1.05vw,15px);font-weight:700;letter-spacing:.06em;color:rgba(255,255,255,.78);text-transform:uppercase}
+body.tv-mode .tv-focus-overview{
+  margin:8px 0 0;max-width:720px;font-size:clamp(13px,1.05vw,16px);line-height:1.45;
+  color:rgba(255,255,255,.88);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden
+}
+body.player-open .tv-backdrop,body.player-open .tv-focus-info{display:none!important}
+
+/* Inicio TV: una sola categor�a visible */
+body.tv-mode .tv-home{
+  position:relative;z-index:2;height:100vh;display:flex;flex-direction:column;justify-content:flex-end;
+  gap:14px;padding:0 0 54px 44px;overflow:hidden
+}
+body.tv-mode .tv-category-head{display:flex;align-items:center;gap:12px;padding-right:44px}
+body.tv-mode .tv-category-bar{width:5px;height:26px;border-radius:4px;background:#e50914;box-shadow:0 0 18px rgba(229,9,20,.6)}
+body.tv-mode #tvCategoryTitle{margin:0;font-size:clamp(20px,2.1vw,30px);font-weight:900;letter-spacing:.12em;color:#fff;text-transform:uppercase}
+body.tv-mode .tv-category-count{margin-left:auto;font-size:13px;font-weight:700;letter-spacing:.12em;color:rgba(255,255,255,.55)}
+body.tv-mode .tv-category-strip{min-height:300px}
+body.tv-mode .tv-category-strip .scroller{
+  display:flex;gap:18px;overflow-x:auto;overflow-y:hidden;padding:10px 44px 18px 0;scroll-behavior:smooth
+}
+body.tv-mode .tv-category-strip .card{flex:0 0 190px;width:190px;scroll-snap-align:start}
+body.tv-mode .tv-category-strip .card .poster{width:100%;aspect-ratio:2/3;border-radius:14px;overflow:hidden}
+body.tv-mode .tv-see-more .poster{
+  display:flex;align-items:center;justify-content:center;border:2px dashed rgba(255,255,255,.28)!important;
+  background:rgba(255,255,255,.05)!important
+}
+body.tv-mode .tv-see-more .poster span{font-size:54px;font-weight:300;color:#fff;line-height:1}
+body.tv-mode .tv-see-more .ctitle{color:#fff}
+body.tv-mode.tv-cinematic .page{padding-top:250px!important;padding-bottom:60px!important;background:transparent!important;position:relative;z-index:2;min-height:100vh}

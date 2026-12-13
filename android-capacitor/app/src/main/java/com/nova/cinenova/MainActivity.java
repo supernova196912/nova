@@ -685,30 +685,48 @@ public class MainActivity extends BridgeActivity {
         );
     }
 
+    private boolean isPlayerFullscreenActive() {
+        return playerFullscreenActive || fullscreenView != null;
+    }
+
+    /**
+     * Con el reproductor abierto, todas las teclas se consumen en Java y se
+     * reenvían a JS: así un iframe cross-origin (Vimeos) no puede quedarse
+     * con el foco ni secuestrar las flechas, Enter ni la reproducción.
+     */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (playerFullscreenActive || fullscreenView != null) {
+        if (isPlayerFullscreenActive()) {
             String playerKey = null;
+            boolean repeatable = false;
             switch (event.getKeyCode()) {
-                case KeyEvent.KEYCODE_DPAD_LEFT: playerKey = "ArrowLeft"; break;
+                case KeyEvent.KEYCODE_DPAD_LEFT: playerKey = "ArrowLeft"; repeatable = true; break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT: playerKey = "ArrowRight"; repeatable = true; break;
                 case KeyEvent.KEYCODE_DPAD_UP: playerKey = "ArrowUp"; break;
-                case KeyEvent.KEYCODE_DPAD_RIGHT: playerKey = "ArrowRight"; break;
                 case KeyEvent.KEYCODE_DPAD_DOWN: playerKey = "ArrowDown"; break;
                 case KeyEvent.KEYCODE_DPAD_CENTER:
-                case KeyEvent.KEYCODE_ENTER: playerKey = "Enter"; break;
-                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: playerKey = "MediaPlayPause"; break;
+                case KeyEvent.KEYCODE_ENTER:
+                case KeyEvent.KEYCODE_NUMPAD_ENTER: playerKey = "Enter"; break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                case KeyEvent.KEYCODE_MEDIA_PLAY:
+                case KeyEvent.KEYCODE_MEDIA_PAUSE: playerKey = "MediaPlayPause"; break;
                 case KeyEvent.KEYCODE_BACK:
                     if (playerFullscreenActive) playerKey = "Escape";
                     break;
                 default: break;
             }
             if (playerKey != null) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN && (event.getRepeatCount() == 0 || !"Enter".equals(playerKey))) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && (event.getRepeatCount() == 0 || repeatable)) {
                     String jsKey = JSONObject.quote(playerKey);
-                    bridge.getWebView().evaluateJavascript(
-                        "window.cinenovaForwardPlayerKey && window.cinenovaForwardPlayerKey(" + jsKey + ")", null
-                    );
+                    WebView webView = bridge == null ? null : bridge.getWebView();
+                    if (webView != null) {
+                        runOnUiThread(() -> webView.evaluateJavascript(
+                            "window.cinenovaForwardPlayerKey && window.cinenovaForwardPlayerKey(" + jsKey + ")", null
+                        ));
+                    }
                 }
+                // Consumir DOWN y UP impide que el WebView/iframe reciba la tecla.
                 return true;
             }
         }

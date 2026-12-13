@@ -90,6 +90,8 @@ let isServerMenuOpen = false;
 // Barra/menú TV del gateway abierto dentro del iframe (estado reportado u optimista).
 let gatewayPlayerHudOpen = false;
 let gatewayPlayerMenuOpen = false;
+// Modo y HUD reales reportados por el iframe del gateway (cinenova-player-state).
+let playerGatewayState = { mode: "native", hudOpen: false };
 let tvCategoryIndex = 0;
 let tvHomeRequest = 0;
 let tvBackdropUrl = "";
@@ -1742,6 +1744,7 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   isServerMenuOpen = false;
   gatewayPlayerHudOpen = false;
   gatewayPlayerMenuOpen = false;
+  playerGatewayState = { mode: "native", hudOpen: false };
   clearTimeout(playerHudTimer); playerHudTimer = 0;
   $$(".player-server-ui").forEach(ui => {
     ui.hidden = true;
@@ -2179,6 +2182,7 @@ window.cinenovaExitPlayerFullscreen = () => {
   frame?.blur();
   gatewayPlayerHudOpen = false;
   gatewayPlayerMenuOpen = false;
+  playerGatewayState = { mode: "native", hudOpen: false };
   document.body.classList.remove("gateway-player-active");
   document.body.classList.remove("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(false);
@@ -2215,6 +2219,14 @@ window.addEventListener("message", event => {
   else if (type === "cinenova-player-hud-state"){
     gatewayPlayerHudOpen = Boolean(event.data?.open);
     gatewayPlayerMenuOpen = Boolean(event.data?.menu);
+  }
+  else if (type === "cinenova-player-state"){
+    playerGatewayState = {
+      mode: event.data?.mode === "embed" ? "embed" : "native",
+      hudOpen: Boolean(event.data?.hudOpen)
+    };
+    gatewayPlayerHudOpen = playerGatewayState.hudOpen;
+    if (!playerGatewayState.hudOpen) gatewayPlayerMenuOpen = false;
   }
   else if (type === "cinenova-player-exit-focus") {
     const frame = $(".player-frame.player-fullscreen iframe, .app-player-overlay iframe");
@@ -2408,21 +2420,80 @@ function forwardPlayerRemoteKey(rawKey, event){
   const arrows = ["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(key);
   const back = key === "Escape" || key === "Backspace";
   if (!enter && !arrows && !back) return false;
-  // HUD/menú local de Nova enfocado: navegación de la UI propia, sin toques al embed.
-  if (playerLocalHudFocused(player)){
-    if (handlePlayerHudKeyCore(key, event)) return true;
-    if (enter || arrows){ event?.preventDefault?.(); event?.stopImmediatePropagation?.(); return true; }
-  }
   event?.preventDefault?.(); event?.stopImmediatePropagation?.();
   const gateway = player.dataset.gatewayPlayer === "1";
-  if (back){
-    // Submenú de servidores del gateway: la primera pulsación solo lo cierra.
-    if (gateway && gatewayPlayerMenuOpen){
-      postPlayerFrameKey(player, key);
+  const frame = $("iframe", player);
+  const postKey = value => { try { frame?.contentWindow?.postMessage({type:"cinenova-player-key", key:value}, "*"); } catch(e){} };
+  if (gateway){
+    const hudOpen = Boolean(playerGatewayState.hudOpen || gatewayPlayerHudOpen);
+    const embedMode = playerGatewayState.mode === "embed";
+    // Barra superior ← Salir / Idioma / Servidor abierta: todo va al gateway,
+    // sin toques nativos, para que el iframe no secuestre el D-Pad.
+    if (hudOpen){
+      postKey(key);
+      showPlayerHud(key);
+      return true;
+    }
+    // HUD/menú local de Nova con foco: se conserva su navegación propia.
+    if (playerLocalHudFocused(player)){
+      if (handlePlayerHudKeyCore(key, event)) return true;
+      if (enter || arrows) return true;
+    }
+    if (back){
+      if (!playerKeyClosing){
+        playerKeyClosing = true;
+        exitPlayerFullscreen();
+        setTimeout(() => { playerKeyClosing = false; }, 800);
+      }
+      return true;
+    }
+    if (key === "ArrowUp"){
+      // Despliega la barra superior del gateway (Salir/Idioma/Servidor).
+      postKey(key);
+      gatewayPlayerHudOpen = true;
       gatewayPlayerMenuOpen = false;
       showPlayerHud(key);
       return true;
     }
+    focusPlayerIframe(frame);
+    const actionKey = key === " " ? "Enter" : key;
+    if (!embedMode){
+      // Stream propio hls/mp4: teclas al reproductor nativo, sin toques.
+      postKey(key);
+      showPlayerHud(key);
+      return true;
+    }
+    if (enter){
+      // Embed cross-origin (Vimeos): toque central para play/pausa real.
+      try { window.CinenovaTvRemote?.sendPlayerTap?.(0.5, 0.5); } catch(e){}
+      postKey(actionKey);
+      showPlayerHud(key);
+      return true;
+    }
+    if (key === "ArrowLeft" || key === "ArrowRight"){
+      // Doble toque lateral (±10 s) en el reproductor externo.
+      const x = key === "ArrowLeft" ? 0.22 : 0.78;
+      try {
+        window.CinenovaTvRemote?.sendPlayerTap?.(x, 0.5);
+        setTimeout(() => {
+          try { window.CinenovaTvRemote?.sendPlayerTap?.(x, 0.5); } catch(e){}
+        }, 70);
+      } catch(e){}
+      postKey(key);
+      showPlayerHud(key);
+      return true;
+    }
+    // ArrowDown: CC/subtítulos del embed.
+    postKey(key);
+    showPlayerHud(key);
+    return true;
+  }
+  // HUD/menú local de Nova enfocado: navegación de la UI propia, sin toques al embed.
+  if (playerLocalHudFocused(player)){
+    if (handlePlayerHudKeyCore(key, event)) return true;
+    if (enter || arrows) return true;
+  }
+  if (back){
     if (!playerKeyClosing){
       playerKeyClosing = true;
       exitPlayerFullscreen();
@@ -2430,22 +2501,9 @@ function forwardPlayerRemoteKey(rawKey, event){
     }
     return true;
   }
-  if (gateway && gatewayPlayerHudOpen){
-    // Barra superior del gateway abierta: solo teclas, sin toque central.
-    postPlayerFrameKey(player, key);
-    if (key === "ArrowDown"){ gatewayPlayerHudOpen = false; gatewayPlayerMenuOpen = false; }
-    showPlayerHud(key);
-    return true;
-  }
-  const frame = $("iframe", player);
   focusPlayerIframe(frame);
-  // Toque táctil nativo en el centro: activa el ▶ de embeds cross-origin.
-  if (enter && gateway){
-    try { window.CinenovaTvRemote?.sendPlayerTap?.(0.5, 0.5); } catch(e){}
-  }
-  postPlayerFrameKey(player, key);
-  if (key === "ArrowUp"){ gatewayPlayerHudOpen = gateway; gatewayPlayerMenuOpen = false; }
-  else if (key === "ArrowDown"){ gatewayPlayerHudOpen = false; gatewayPlayerMenuOpen = false; }
+  postKey(key);
+  if (key === "ArrowUp"){ gatewayPlayerHudOpen = false; gatewayPlayerMenuOpen = false; }
   showPlayerHud(key);
   return true;
 }

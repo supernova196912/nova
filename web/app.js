@@ -93,6 +93,8 @@ let tvBackdropUrl = "";
 let tvBackdropSide = 0;
 let tvPlaybackReturn = null;
 const tvRowCache = new Map();
+const tvDetailCache = new Map();
+const tvDetailRequested = new WeakSet();
 function isNativeApp(){
   return Boolean((window.Capacitor && window.Capacitor.isNativePlatform?.())
     || (location.hostname === "localhost" && /Android/i.test(navigator.userAgent || "")));
@@ -706,7 +708,7 @@ function tvCardData(html, it, type){
     `data-tv-id="${esc(String(it.id ?? ""))}"`,
     `data-media-type="${esc(type)}"`,
     `data-title="${esc(titleOf(it))}"`,
-    `data-overview="${esc(String(it.overview || ""))}"`,
+    `data-overview="${esc(String(it.overview || it.description || it.sinopsis || ""))}"`,
     `data-backdrop-path="${esc(String(it.backdrop_path || ""))}"`,
     `data-poster-path="${esc(String(it.poster_path || ""))}"`,
     `data-year="${esc(String(yearText))}"`,
@@ -908,7 +910,8 @@ function infiniteGrid(grid, path, params, type, filter, onFirstPage, options = {
 
 /* ===== PÁGINAS ===== */
 function tvHomeCategories(){
-  return kidsModeEnabled ? HOME_ROWS.slice(0, 2) : [...personalRows(), ...HOME_ROWS];
+  const rows = kidsModeEnabled ? HOME_ROWS.slice(0, 2) : [...personalRows(), ...HOME_ROWS];
+  return rows.filter(row => row.id !== "mi-lista");
 }
 function tvSetBackdrop(backdrop, poster){
   if (!isTvMode) return;
@@ -956,6 +959,36 @@ function tvUpdateFocusInfo(card){
   const overview = ds.overview || (ds.mediaType === "more" ? "Abrí la lista completa de esta categoría." : "Sinopsis no disponible.");
   tvPaintFocus(title, parts, overview, true);
   tvSetBackdrop(backdrop, poster);
+  if (ds.mediaType !== "more" && (!ds.overview || !backdrop) && !tvDetailRequested.has(card)) tvFetchFocusDetails(card);
+}
+function tvApplyFocusDetails(card, data){
+  if (!card || !card.isConnected || !data) return;
+  if (data.overview) card.dataset.overview = data.overview;
+  if (data.backdrop_path) card.dataset.backdropPath = data.backdrop_path;
+  if (document.activeElement === card || card.contains(document.activeElement)) tvUpdateFocusInfo(card);
+}
+function tvFetchFocusDetails(card){
+  const ds = card?.dataset || {};
+  if (!ds.tvId) return;
+  const type = ds.mediaType === "tv" ? "tv" : "movie";
+  const key = type + ":" + ds.tvId;
+  const cached = tvDetailCache.get(key);
+  if (cached){ tvApplyFocusDetails(card, cached); return; }
+  if (tvDetailRequested.has(card)) return;
+  tvDetailRequested.add(card);
+  const langs = ["es-MX", "es-ES"];
+  const request = i => {
+    const u = new URL(API_BASE_URL.replace(/\/$/, "") + "/api/tmdb/" + type + "/" + encodeURIComponent(ds.tvId));
+    u.searchParams.set("language", langs[i]);
+    return fetch(u, { headers: { accept: "application/json" } })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => d && (d.overview || d.backdrop_path) ? d : i + 1 < langs.length ? request(i + 1) : d)
+      .catch(() => i + 1 < langs.length ? request(i + 1) : null);
+  };
+  request(0).then(d => {
+    if (d) tvDetailCache.set(key, d); else tvDetailCache.delete(key);
+    if (d) tvApplyFocusDetails(card, d);
+  });
 }
 document.addEventListener("focusin", e => {
   if (!isTvMode) return;
@@ -2471,6 +2504,7 @@ function router(){
   document.body.classList.toggle("home-route", !activeRoute);
   $$(`[data-r]`).forEach(a => a.classList.toggle("active", a.dataset.r === activeRoute));
   const [a, b] = parts;
+  if (isTvMode && a === "mi-lista"){ location.hash = "#/"; return; }
   const tvCinematicRoute = isTvMode && (!a || ["peliculas","series","explorar","tendencias","mi-lista","lista"].includes(a));
   document.body.classList.toggle("tv-cinematic", tvCinematicRoute);
   document.body.classList.toggle("tv-home-route", isTvMode && !a);

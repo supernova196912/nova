@@ -53,7 +53,7 @@ body.tv-mode .scroller>.card{scroll-snap-align:start}
   footer{margin-bottom:0}
 }
 body.tv-mode :focus-visible{outline:3px solid #fff;outline-offset:2px;box-shadow:0 0 0 5px rgba(229,9,20,.55);transform:none;z-index:10}
-body.tv-mode .card:focus-visible{outline:0;box-shadow:none;z-index:12;transform:scale(1.04);filter:brightness(1.12)}
+body.tv-mode .card:focus-visible{outline:0;box-shadow:none;z-index:12;transform:none;filter:none}
 body.tv-mode button,body.tv-mode a,body.tv-mode select{transition:transform .12s,outline-color .12s}
 .settings-modal-shell{max-width:620px}
 .settings-modal{display:grid;gap:16px;padding:8px 2px}

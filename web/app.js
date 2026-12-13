@@ -2500,20 +2500,21 @@ function router(){
     : parts[0] === "explorar" ? (["serie","tv"].includes(q.get("tipo")) ? "series" : "peliculas")
     : parts[0] === "pelicula" ? "peliculas"
     : parts[0] === "serie" ? "series"
+    : parts[0] === "inicio" ? ""
     : (parts[0] || "");
   document.body.classList.toggle("home-route", !activeRoute);
   $$(`[data-r]`).forEach(a => a.classList.toggle("active", a.dataset.r === activeRoute));
   const [a, b] = parts;
   if (isTvMode && a === "mi-lista"){ location.hash = "#/"; return; }
-  const tvCinematicRoute = isTvMode && (!a || ["peliculas","series","explorar","tendencias","mi-lista","lista"].includes(a));
+  const tvCinematicRoute = isTvMode && (!a || a === "inicio");
   document.body.classList.toggle("tv-cinematic", tvCinematicRoute);
-  document.body.classList.toggle("tv-home-route", isTvMode && !a);
+  document.body.classList.toggle("tv-home-route", tvCinematicRoute);
   if (!tvCinematicRoute) tvClearCinematic();
   if (isTvMode && tvCinematicRoute) setTimeout(() => {
     if (!document.activeElement || document.activeElement === document.body) focusFirstTvContent();
   }, 80);
-  if (kidsModeEnabled && a && !(a === "lista" && (b || "").startsWith("infantiles")) && a !== "buscar" && !["movie","tv","pelicula","serie"].includes(a)) { location.hash = "#/"; return; }
-  if (!a) return home();
+  if (kidsModeEnabled && a && !(a === "lista" && (b || "").startsWith("infantiles")) && a !== "buscar" && !["movie","tv","pelicula","serie","inicio"].includes(a)) { location.hash = "#/"; return; }
+  if (!a || a === "inicio") return home();
   if (a === "peliculas") return catalogPage("movie", q);
   if (a === "series") return catalogPage("tv", q);
   if (a === "explorar") return catalogPage(null, q);

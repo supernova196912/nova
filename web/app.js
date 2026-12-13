@@ -1721,6 +1721,156 @@ function removeAppPlayerOverlays(){
   $$(".app-player-overlay").forEach(player => { destroyPlayerHls(player); player.remove(); });
   document.body.classList.remove("player-open");
 }
+/* ===== RESOLUCIÓN NATIVA DE STREAMS (APP: TV Y MÓVIL) ===== */
+// Misma clave de respaldo que usa MainActivity cuando app-config.json no trae una.
+const GATEWAY_API_KEY = "cinenova-dev-key";
+let nativeEmbedRequest = null;
+let nativeEmbedSeq = 0;
+function gatewaySourcesUrl(type, id, season, episode){
+  const base = VIDEO_GATEWAY_URL.replace(/\/+$/, "");
+  const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
+  if (!base || !numericId) return "";
+  return type === "tv"
+    ? `${base}/v1/sources/tv/${numericId}/${Number(season) || 1}/${Number(episode) || 1}`
+    : `${base}/v1/sources/movie/${numericId}`;
+}
+async function fetchGatewaySources(type, id, season, episode){
+  const url = gatewaySourcesUrl(type, id, season, episode);
+  if (!url) return [];
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch(e){} }, 7000) : 0;
+  try{
+    const res = await fetch(url, {
+      headers: { accept: "application/json", "x-api-key": GATEWAY_API_KEY },
+      signal: controller ? controller.signal : undefined
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = Array.isArray(data?.candidates) ? data.candidates : Array.isArray(data?.sources) ? data.sources : [];
+    return list.filter(item => item && (item.directUrl || item.url)
+      && ["hls", "mp4", "embed"].includes(String(item.kind || "").toLowerCase()));
+  }catch(e){ return []; }
+  finally{ clearTimeout(timer); }
+}
+/** Prioriza candidatos LAT manteniendo el orden original del gateway. */
+function sortCandidatesByLanguage(list){
+  return [...list].sort((a, b) => Number(String(b.language || "").toUpperCase() === "LAT")
+    - Number(String(a.language || "").toUpperCase() === "LAT"));
+}
+function absoluteGatewayStreamUrl(raw){
+  const value = String(raw ?? "").trim();
+  if (!value) return "";
+  if (/^https?:\/\//i.test(value)) return value;
+  if (value.startsWith("//")) return "https:" + value;
+  const base = VIDEO_GATEWAY_URL.replace(/\/+$/, "");
+  if (!base) return "";
+  return base + (value.startsWith("/") ? value : "/" + value);
+}
+/** Embed directo para el WebView oculto: directUrl, o el u= original si viene por /p/. */
+function directEmbedUrlOf(candidate){
+  const direct = String(candidate?.directUrl ?? "").trim();
+  if (/^https?:\/\//i.test(direct)) return direct;
+  const url = String(candidate?.url ?? "").trim();
+  if (!/^https?:\/\//i.test(url)) return "";
+  try{
+    const parsed = new URL(url, location.href);
+    const inner = parsed.searchParams.get("u");
+    if (inner && /^https?:\/\//i.test(inner)) return inner;
+    let gatewayHost = "";
+    try { gatewayHost = new URL(VIDEO_GATEWAY_URL).hostname; } catch(e){}
+    if (parsed.pathname.includes("/p/") && (!gatewayHost || parsed.hostname === gatewayHost)) return "";
+  }catch(e){}
+  return url;
+}
+function candidateRefererOf(candidate){
+  const headers = candidate?.headers || {};
+  return String(candidate?.referer || headers.Referer || headers.referer || "").trim();
+}
+function setNativeLoaderText(loader, text){
+  if (!loader) return;
+  const label = loader.querySelector("span");
+  if (label) label.textContent = text;
+  clearTimeout(loader._fallbackTimer);
+}
+function mountNativeDirectStream(state, streamUrl, streamType, streamReferer){
+  if (!state?.frame?.isConnected) return;
+  const url = new URL(state.playerURL.href, location.href);
+  url.searchParams.delete("candidateId");
+  url.searchParams.set("directStream", String(streamUrl || ""));
+  url.searchParams.set("streamType", String(streamType || "hls"));
+  url.searchParams.set("streamReferer", String(streamReferer || ""));
+  state.frame.src = url.href;
+}
+function cancelNativeEmbedRequest(){
+  const state = nativeEmbedRequest;
+  if (!state) return;
+  const pendingId = state.pendingId;
+  state.done = true;
+  state.pendingId = "";
+  nativeEmbedRequest = null;
+  if (pendingId){ try { window.CinenovaVault?.cancelEmbedExtract?.(pendingId); } catch(e){} }
+}
+async function resolveNativeAppStream(playerURL, player, frame, loader, context){
+  cancelNativeEmbedRequest();
+  const reqBase = `emb-${Date.now().toString(36)}-${++nativeEmbedSeq}`;
+  const candidates = sortCandidatesByLanguage(
+    await fetchGatewaySources(context.type, context.id, context.season, context.episode));
+  // El usuario pudo cerrar el reproductor mientras se consultaban las fuentes.
+  if (!frame.isConnected || !player.isConnected) return;
+  if (!candidates.length){
+    frame.src = playerURL.href;
+    return;
+  }
+  nativeEmbedRequest = { reqBase, candidates, index: -1, player, frame, loader, playerURL, pendingId: "", done: false };
+  tryNextNativeCandidate();
+}
+function tryNextNativeCandidate(){
+  const state = nativeEmbedRequest;
+  if (!state || state.done) return;
+  state.index += 1;
+  const candidate = state.candidates[state.index];
+  if (!candidate){
+    // Todos los candidatos fallaron: el gateway decide el servidor como siempre.
+    state.done = true;
+    nativeEmbedRequest = null;
+    state.frame.src = state.playerURL.href;
+    return;
+  }
+  const kind = String(candidate.kind || "").toLowerCase();
+  if (kind === "hls" || kind === "mp4"){
+    const url = absoluteGatewayStreamUrl(candidate.url);
+    if (url){
+      state.done = true;
+      nativeEmbedRequest = null;
+      mountNativeDirectStream(state, url, kind, candidateRefererOf(candidate));
+    } else tryNextNativeCandidate();
+    return;
+  }
+  const embedUrl = directEmbedUrlOf(candidate);
+  if (!embedUrl){ tryNextNativeCandidate(); return; }
+  const reqId = `${state.reqBase}-${state.index}`;
+  state.pendingId = reqId;
+  const extractor = window.CinenovaVault?.extractEmbedStream;
+  if (typeof extractor !== "function"){ state.pendingId = ""; tryNextNativeCandidate(); return; }
+  try { extractor.call(window.CinenovaVault, reqId, embedUrl, candidateRefererOf(candidate)); }
+  catch(e){ state.pendingId = ""; tryNextNativeCandidate(); }
+}
+window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType, finalRefererUrl) => {
+  const state = nativeEmbedRequest;
+  if (!state || state.done || requestId !== state.pendingId) return;
+  const url = String(streamUrl || "").trim();
+  if (!/^https?:\/\//i.test(url)){ tryNextNativeCandidate(); return; }
+  state.done = true;
+  state.pendingId = "";
+  nativeEmbedRequest = null;
+  mountNativeDirectStream(state, url, streamType || "m3u8", finalRefererUrl || "");
+};
+window.__onCinenovaEmbedFailed = requestId => {
+  const state = nativeEmbedRequest;
+  if (!state || state.done || requestId !== state.pendingId) return;
+  state.pendingId = "";
+  tryNextNativeCandidate();
+};
 function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, options = {}){
   const numericId = String(id).match(/^\d+/)?.[0] || "";
   if (!numericId) return toast("No se pudo identificar este título.");
@@ -1728,8 +1878,8 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   const trigger = options.trigger || document.activeElement;
   lastPlaybackTrigger = trigger;
   const nextContext = makePlayerContext(type, season, episode, metadata);
-  // App TV y móvil abren el mismo iframe del gateway que la Web (embed=1 +
-  // cn_tv/cn_app). CinenovaVault queda solo para descargas offline.
+  // App TV y móvil resuelven el stream real (vía CinenovaVault en Java) y lo
+  // reproducen en el reproductor nativo del gateway (embed=1 + cn_tv/cn_app).
   if(currentDetailContext) currentDetailContext.id=id;
   currentPlayerContext=nextContext;
   const continueTitle = currentDetailContext?.title || currentPlayerContext?.title || "";
@@ -1786,9 +1936,18 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
       showPlayerHud();
     }, {once:true});
     frame.addEventListener("error", () => { schedulePlayerLoaderRemoval(loader); }, {once:true});
-    frame.src = src; player.append(loader, frame); createPlayerHud(player, frame); document.body.append(player);
+    player.append(loader, frame); createPlayerHud(player, frame); document.body.append(player);
     document.body.classList.add("player-open");
-    window.CinenovaTvRemote?.setPlayerFullscreen(true); requestAnimationFrame(() => frame.focus({preventScroll:true})); return;
+    window.CinenovaTvRemote?.setPlayerFullscreen(true); requestAnimationFrame(() => frame.focus({preventScroll:true}));
+    if (isNativeApp()){
+      // App (TV y móvil): resuelve el stream real (LAT primero) y reproduce en el
+      // reproductor nativo del gateway, sin interfaces externas ni toques falsos.
+      setNativeLoaderText(loader, "Cargando película…");
+      resolveNativeAppStream(playerURL, player, frame, loader, { type, id, season, episode });
+      return;
+    }
+    frame.src = src;
+    return;
   }
   const player = document.getElementById(`player-${id}`), frame = player?.querySelector("iframe");
   if (!player || !frame) return;
@@ -2179,6 +2338,7 @@ window.cinenovaExitPlayerFullscreen = () => {
   const frame = $(".player-frame.player-fullscreen iframe");
   $$(".player-frame.player-fullscreen").forEach(player => player.classList.remove("player-fullscreen"));
   $$(".app-player-overlay").forEach(player => { destroyPlayerHls(player); $$("video", player).forEach(video => { try{ video.pause(); video.removeAttribute("src"); video.load(); }catch(e){} }); const loader=$(".player-loader",player); if(loader){ removePlayerLoader(loader); } player.remove(); });
+  cancelNativeEmbedRequest();
   frame?.blur();
   gatewayPlayerHudOpen = false;
   gatewayPlayerMenuOpen = false;
@@ -2426,7 +2586,6 @@ function forwardPlayerRemoteKey(rawKey, event){
   const postKey = value => { try { frame?.contentWindow?.postMessage({type:"cinenova-player-key", key:value}, "*"); } catch(e){} };
   if (gateway){
     const hudOpen = Boolean(playerGatewayState.hudOpen || gatewayPlayerHudOpen);
-    const embedMode = playerGatewayState.mode === "embed";
     // Barra superior ← Salir / Idioma / Servidor abierta: todo va al gateway,
     // sin toques nativos, para que el iframe no secuestre el D-Pad.
     if (hudOpen){
@@ -2456,34 +2615,8 @@ function forwardPlayerRemoteKey(rawKey, event){
       return true;
     }
     focusPlayerIframe(frame);
-    const actionKey = key === " " ? "Enter" : key;
-    if (!embedMode){
-      // Stream propio hls/mp4: teclas al reproductor nativo, sin toques.
-      postKey(key);
-      showPlayerHud(key);
-      return true;
-    }
-    if (enter){
-      // Embed cross-origin (Vimeos): toque central para play/pausa real.
-      try { window.CinenovaTvRemote?.sendPlayerTap?.(0.5, 0.5); } catch(e){}
-      postKey(actionKey);
-      showPlayerHud(key);
-      return true;
-    }
-    if (key === "ArrowLeft" || key === "ArrowRight"){
-      // Doble toque lateral (±10 s) en el reproductor externo.
-      const x = key === "ArrowLeft" ? 0.22 : 0.78;
-      try {
-        window.CinenovaTvRemote?.sendPlayerTap?.(x, 0.5);
-        setTimeout(() => {
-          try { window.CinenovaTvRemote?.sendPlayerTap?.(x, 0.5); } catch(e){}
-        }, 70);
-      } catch(e){}
-      postKey(key);
-      showPlayerHud(key);
-      return true;
-    }
-    // ArrowDown: CC/subtítulos del embed.
+    // Todos los servidores se reproducen en el reproductor nativo del gateway:
+    // cada tecla viaja por postMessage, sin toques falsos al iframe.
     postKey(key);
     showPlayerHud(key);
     return true;

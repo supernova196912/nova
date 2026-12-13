@@ -117,6 +117,8 @@ public class MainActivity extends BridgeActivity {
     private String configuredApiKey = "";
     private CinenovaVault vault;
     private volatile StreamExtractor activeExtractor;
+    private volatile EmbedStreamExtractor activeEmbedExtractor;
+    private volatile String activeEmbedRequestId = "";
     private LiveStreamBridge liveBridge;
 
     @Override
@@ -152,14 +154,14 @@ public class MainActivity extends BridgeActivity {
             }
         }
         webView.addJavascriptInterface(new TvRemoteBridge(), "CinenovaTvRemote");
-        // Extracción en vivo disponible en celular y Android TV (en TV no se expone CinenovaVault).
+        // Extracción en vivo disponible en celular y Android TV. La bóveda también se
+        // expone en TV: contiene el extractor silencioso de embeds del reproductor nativo.
         liveBridge = new LiveStreamBridge();
         webView.addJavascriptInterface(liveBridge, "CinenovaLive");
-        if (!detectTelevisionDevice()) {
-            vault = new CinenovaVault();
-            webView.addJavascriptInterface(vault, "CinenovaVault");
-            vault.reconcileOnStartup();
-        }
+        vault = new CinenovaVault();
+        webView.addJavascriptInterface(vault, "CinenovaVault");
+        // Las descargas offline siguen siendo exclusivas del móvil.
+        if (!detectTelevisionDevice()) vault.reconcileOnStartup();
 
         webView.setWebViewClient(new BridgeWebViewClient(bridge) {
             @Override
@@ -631,29 +633,6 @@ public class MainActivity extends BridgeActivity {
         public void setPlayerFullscreen(boolean active) {
             runOnUiThread(() -> MainActivity.this.setPlayerFullscreen(active));
         }
-
-        @JavascriptInterface
-        public void sendPlayerTap(float normX, float normY) {
-            if (Float.isNaN(normX) || Float.isInfinite(normX) || Float.isNaN(normY) || Float.isInfinite(normY)
-                || normX < 0f || normX > 1f || normY < 0f || normY > 1f) return;
-            runOnUiThread(() -> {
-                WebView target = bridge == null ? null : bridge.getWebView();
-                if (target == null || target.getWidth() <= 0 || target.getHeight() <= 0) return;
-                float x = normX * target.getWidth();
-                float y = normY * target.getHeight();
-                long downTime = SystemClock.uptimeMillis();
-                MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
-                target.dispatchTouchEvent(down);
-                down.recycle();
-                // El ACTION_UP se despacha 35 ms después para que el WebView lo trate como un toque real.
-                target.postDelayed(() -> {
-                    long upTime = SystemClock.uptimeMillis();
-                    MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
-                    target.dispatchTouchEvent(up);
-                    up.recycle();
-                }, 35L);
-            });
-        }
     }
 
     private boolean detectTelevisionDevice() {
@@ -735,6 +714,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        cancelEmbedExtraction("");
         if (vault != null) vault.shutdown();
         if (liveBridge != null) liveBridge.shutdown();
         super.onDestroy();
@@ -960,6 +940,250 @@ public class MainActivity extends BridgeActivity {
             if (active != null) active.destroyActiveProbe();
             executor.shutdownNow();
         }
+    }
+
+    /** URL real de un embed: .m3u8 (/master,/playlist,/manifest) o .mp4, nunca segmentos ni anuncios. */
+    private boolean isEmbedStreamUrl(String url) {
+        String value = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
+        if (!value.startsWith("http://") && !value.startsWith("https://")) return false;
+        if (value.contains("eltiopelis") || value.contains("test-videos.co.uk") || value.contains("/v1/stream/")) return false;
+        Uri uri;
+        try { uri = Uri.parse(value); } catch (Exception error) { return false; }
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if (isAdHost(host)) return false;
+        String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+        if (path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".aac")) return false;
+        if (path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".png")
+            || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".gif")
+            || path.endsWith(".svg") || path.endsWith(".woff") || path.endsWith(".woff2")
+            || path.endsWith(".vtt") || path.endsWith(".html")) return false;
+        return path.endsWith(".m3u8") || path.endsWith(".mp4")
+            || path.contains("/master") || path.contains("/playlist") || path.contains("/manifest");
+    }
+
+    /**
+     * Extractor silencioso de embeds (TV y móvil): WebView oculto de 1x1, silenciado y
+     * sin X-Requested-With que carga el embed con su Referer, pulsa los botones
+     * centrales de play y captura el primer stream real (.m3u8 o .mp4) por red o por
+     * hook JS. Al capturarlo (o a los 6,5 s) destruye el WebView y avisa al principal.
+     */
+    private final class EmbedStreamExtractor {
+        private static final long TIMEOUT_MS = 6500L;
+        private final String requestId;
+        private final String embedUrl;
+        private final String refererUrl;
+        private final AtomicBoolean finished = new AtomicBoolean(false);
+        private final Handler timeoutHandler = new Handler(Looper.getMainLooper());
+        private volatile WebView probe;
+
+        EmbedStreamExtractor(String requestId, String embedUrl, String refererUrl) {
+            this.requestId = requestId == null ? "" : requestId;
+            this.embedUrl = embedUrl == null ? "" : embedUrl.trim();
+            this.refererUrl = refererUrl == null ? "" : refererUrl.trim();
+        }
+
+        void start() {
+            timeoutHandler.postDelayed(this::fail, TIMEOUT_MS);
+            runOnUiThread(() -> {
+                if (finished.get()) return;
+                try {
+                    WebView hidden = new WebView(MainActivity.this);
+                    probe = hidden;
+                    hidden.addJavascriptInterface(new EmbedProbeBridge(requestId, this), "CinenovaEmbedProbe");
+                    WebSettings settings = hidden.getSettings();
+                    settings.setJavaScriptEnabled(true);
+                    settings.setDomStorageEnabled(true);
+                    settings.setMediaPlaybackRequiresUserGesture(false);
+                    settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                    settings.setUserAgentString(VAULT_USER_AGENT);
+                    settings.setSupportMultipleWindows(false);
+                    settings.setJavaScriptCanOpenWindowsAutomatically(false);
+                    // El WebView oculto tampoco envía "X-Requested-With" a embeds externos.
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                        try {
+                            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, APP_LOCAL_ORIGINS);
+                        } catch (Exception ignored) {}
+                    }
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(hidden, true);
+                    hidden.setAlpha(0f);
+                    ViewGroup root = findViewById(android.R.id.content);
+                    root.addView(hidden, new FrameLayout.LayoutParams(1, 1));
+                    hidden.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                            // Solo http(s): ningún intent:// del embed sale de la app.
+                            String scheme = request.getUrl().getScheme() == null
+                                ? "" : request.getUrl().getScheme().toLowerCase(Locale.ROOT);
+                            return !"http".equals(scheme) && !"https".equals(scheme);
+                        }
+
+                        @Override
+                        public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                            try { view.evaluateJavascript(embedProbeJs(), null); } catch (Exception ignored) {}
+                            super.onPageStarted(view, url, favicon);
+                        }
+
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            try { view.evaluateJavascript(embedProbeJs(), null); } catch (Exception ignored) {}
+                        }
+
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                            Uri uri = request.getUrl();
+                            String hostName = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+                            // Banner flotante de proveedores y redes publicitarias: 0 bytes.
+                            if (uri.toString().toLowerCase(Locale.ROOT).contains("eltiopelis")
+                                || shouldBlockAdRequest(uri, hostName)) {
+                                return new WebResourceResponse("text/plain", "UTF-8",
+                                    new ByteArrayInputStream(new byte[0]));
+                            }
+                            if (isEmbedStreamUrl(uri.toString())) {
+                                deliver(uri.toString(), requestHeader(request, "Referer"));
+                            }
+                            return super.shouldInterceptRequest(view, request);
+                        }
+                    });
+                    if (refererUrl.isEmpty()) hidden.loadUrl(embedUrl);
+                    else hidden.loadUrl(embedUrl, Collections.singletonMap("Referer", refererUrl));
+                } catch (Exception error) {
+                    fail();
+                }
+            });
+        }
+
+        /** Entrega el primer stream válido y destruye el WebView oculto. */
+        void deliver(String streamUrl, String finalReferer) {
+            if (!isEmbedStreamUrl(streamUrl) || !finished.compareAndSet(false, true)) return;
+            timeoutHandler.removeCallbacksAndMessages(null);
+            String lower = streamUrl.toLowerCase(Locale.ROOT);
+            String type = lower.contains(".mp4") && !lower.contains(".m3u8") ? "mp4" : "m3u8";
+            String referer = finalReferer == null || finalReferer.trim().isEmpty() ? embedUrl : finalReferer.trim();
+            Log.d("CinenovaEmbed", "Stream real capturado (" + type + ") para " + requestId + ": " + streamUrl);
+            runOnUiThread(this::destroyProbe);
+            notifyEmbedJs("window.__onCinenovaEmbedResolved&&window.__onCinenovaEmbedResolved("
+                + JSONObject.quote(requestId) + "," + JSONObject.quote(streamUrl) + ","
+                + JSONObject.quote(type) + "," + JSONObject.quote(referer) + ")");
+        }
+
+        /** Timeout de 6,5 s sin stream: destruye el WebView y avisa del fallo. */
+        void fail() {
+            if (!finished.compareAndSet(false, true)) return;
+            timeoutHandler.removeCallbacksAndMessages(null);
+            Log.d("CinenovaEmbed", "Timeout sin stream para " + requestId);
+            runOnUiThread(this::destroyProbe);
+            notifyEmbedJs("window.__onCinenovaEmbedFailed&&window.__onCinenovaEmbedFailed("
+                + JSONObject.quote(requestId) + ")");
+        }
+
+        /** Limpieza al salir del reproductor o cambiar de servidor: sin callback a JS. */
+        void cancel() {
+            finished.set(true);
+            timeoutHandler.removeCallbacksAndMessages(null);
+            runOnUiThread(this::destroyProbe);
+        }
+
+        private void destroyProbe() {
+            WebView hidden = probe;
+            probe = null;
+            if (hidden == null) return;
+            try { hidden.stopLoading(); } catch (Exception ignored) {}
+            try { hidden.loadUrl("about:blank"); } catch (Exception ignored) {}
+            try {
+                ViewParent parent = hidden.getParent();
+                if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(hidden);
+            } catch (Exception ignored) {}
+            try { hidden.destroy(); } catch (Exception ignored) {}
+        }
+
+        /** Hook ligero: fetch/XHR/media.src/source.src + clic automático en botones centrales de play. */
+        private String embedProbeJs() {
+            return "(function(){"
+                + "var REQ=" + JSONObject.quote(requestId) + ";"
+                + "function api(win){try{return win.CinenovaEmbedProbe||(win.top&&win.top.CinenovaEmbedProbe)||window.CinenovaEmbedProbe;}catch(e){try{return window.CinenovaEmbedProbe;}catch(e2){return null;}}}"
+                + "function here(win){try{return win.location.href;}catch(e){return '';}}"
+                + "function looks(u){try{u=String(u||'').toLowerCase();if(u.indexOf('http://')!==0&&u.indexOf('https://')!==0)return false;if(u.indexOf('eltiopelis')>=0)return false;var p=u.split('#')[0].split('?')[0];if(p.slice(-3)==='.ts'||p.slice(-4)==='.m4s'||p.slice(-4)==='.aac')return false;return p.indexOf('.m3u8')>=0||p.indexOf('.mp4')>=0||p.indexOf('/master')>=0||p.indexOf('/playlist')>=0||p.indexOf('/manifest')>=0;}catch(e){return false;}}"
+                + "function report(win,u){try{u=String(u||'');if(!looks(u))return;var a=api(win);if(a)a.reportStream(REQ,u,here(win));}catch(e){}}"
+                + "function mute(win){try{var proto=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(proto&&!proto.__cnEmbedMuted){var op=proto.play;proto.play=function(){try{this.muted=true;this.volume=0;}catch(e){}return op.apply(this,arguments);};proto.__cnEmbedMuted=true;}var nodes=win.document.querySelectorAll('video,audio');for(var i=0;i<nodes.length;i++){try{nodes[i].muted=true;nodes[i].volume=0;}catch(e){}}}catch(e){}}"
+                + "function clickPlay(win){try{var doc=win.document;if(!doc)return;var sels=['.pbtn','#pbtn','.vjs-big-play-button','.plyr__control--overlaid','[class*=\"play\" i]','button'];for(var s=0;s<sels.length;s++){var found=doc.querySelectorAll(sels[s]);for(var b=0;b<found.length;b++){var btn=found[b];if(btn.__cnEmbedClick)continue;btn.__cnEmbedClick=true;try{btn.click();}catch(e){}}}}catch(e){}}"
+                + "function hook(win){try{if(!win||!win.document)return;mute(win);clickPlay(win);if(win.__cnEmbedHook===win.document)return;win.__cnEmbedHook=win.document;"
+                + "var of=win.fetch;if(typeof of==='function'){win.fetch=function(){var u=arguments[0];try{u=typeof u==='string'?u:(u&&u.url)||String(u);}catch(e){}report(win,u);return of.apply(this,arguments);};}"
+                + "var X=win.XMLHttpRequest;if(X&&X.prototype&&!X.prototype.__cnEmbedOpen){var oo=X.prototype.open;X.prototype.open=function(m,u){try{report(win,u);}catch(e){}return oo.apply(this,arguments);};X.prototype.__cnEmbedOpen=true;}"
+                + "var ME=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(ME&&!ME.__cnEmbedSrc){try{var d=Object.getOwnPropertyDescriptor(ME,'src');if(d&&d.set){Object.defineProperty(ME,'src',{configurable:true,get:function(){return d.get.call(this);},set:function(v){try{report(win,v);}catch(e){}return d.set.call(this,v);}});}}catch(e){}ME.__cnEmbedSrc=true;}"
+                + "var SE=win.HTMLSourceElement&&win.HTMLSourceElement.prototype;if(SE&&!SE.__cnEmbedSrc){try{var sd=Object.getOwnPropertyDescriptor(SE,'src');if(sd&&sd.set){Object.defineProperty(SE,'src',{configurable:true,get:function(){return sd.get.call(this);},set:function(v){try{report(win,v);}catch(e){}return sd.set.call(this,v);}});}}catch(e){}SE.__cnEmbedSrc=true;}"
+                + "}catch(e){}}"
+                + "function walk(win){try{hook(win);var frames=win.document.querySelectorAll('iframe,frame');for(var i=0;i<frames.length;i++){try{walk(frames[i].contentWindow);}catch(e){}}}catch(e){}}"
+                + "if(!window.__cnEmbedTimer)window.__cnEmbedTimer=setInterval(function(){walk(window);},500);walk(window);return true;})()";
+        }
+    }
+
+    /** Puente JS del WebView oculto: recibe las URLs vistas por fetch/XHR/media.src/source.src. */
+    private final class EmbedProbeBridge {
+        private final String requestId;
+        private volatile EmbedStreamExtractor extractor;
+
+        EmbedProbeBridge(String requestId, EmbedStreamExtractor extractor) {
+            this.requestId = requestId == null ? "" : requestId;
+            this.extractor = extractor;
+        }
+
+        @JavascriptInterface
+        public void reportStream(String reportedId, String streamUrl, String pageUrl) {
+            EmbedStreamExtractor current = extractor;
+            if (current == null || !requestId.equals(reportedId)) return;
+            String referer = pageUrl == null ? "" : pageUrl.trim();
+            current.deliver(streamUrl, referer);
+        }
+    }
+
+    /** Arranca el extractor silencioso; avisa del fallo por JS si los datos no son usables. */
+    private void startEmbedExtraction(String requestId, String embedUrl, String refererUrl) {
+        final String id = requestId == null ? "" : requestId.trim();
+        String url = embedUrl == null ? "" : embedUrl.trim();
+        String lowerUrl = url.toLowerCase(Locale.ROOT);
+        if (!id.matches("[A-Za-z0-9_-]{1,64}")
+            || (!lowerUrl.startsWith("http://") && !lowerUrl.startsWith("https://"))) {
+            notifyEmbedJs("window.__onCinenovaEmbedFailed&&window.__onCinenovaEmbedFailed("
+                + JSONObject.quote(id) + ")");
+            return;
+        }
+        cancelEmbedExtraction("");
+        activeEmbedRequestId = id;
+        EmbedStreamExtractor extractor = new EmbedStreamExtractor(id, url, refererUrl);
+        activeEmbedExtractor = extractor;
+        extractor.start();
+        Log.d("CinenovaEmbed", "Extracción silenciosa iniciada (" + id + "): " + url);
+    }
+
+    /** requestId vacío = cancela el activo; nunca llama de vuelta a JS. */
+    private void cancelEmbedExtraction(String requestId) {
+        String id = requestId == null ? "" : requestId.trim();
+        if (!id.isEmpty() && !id.equals(activeEmbedRequestId)) return;
+        activeEmbedRequestId = "";
+        EmbedStreamExtractor extractor = activeEmbedExtractor;
+        activeEmbedExtractor = null;
+        if (extractor != null) extractor.cancel();
+    }
+
+    private void notifyEmbedJs(String script) {
+        runOnUiThread(() -> {
+            try {
+                if (bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().evaluateJavascript(script, null);
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private String requestHeader(WebResourceRequest request, String name) {
+        Map<String, String> headers = request.getRequestHeaders();
+        if (headers == null) return "";
+        String direct = headers.get(name);
+        if (direct != null) return direct;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (name.equalsIgnoreCase(entry.getKey())) return entry.getValue() == null ? "" : entry.getValue();
+        }
+        return "";
     }
 
     private static final String VAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -2464,9 +2688,15 @@ public class MainActivity extends BridgeActivity {
             if (liveBridge != null) liveBridge.extractLiveStream(itemId, tmdbId, mediaType, season, episode);
         }
 
+        /** Extractor silencioso de embeds (TV y móvil): el JS pasa el embed y recibe el stream real. */
         @JavascriptInterface
-        public void extractEmbedStream(String itemId, String embedUrl, String mediaType, int season, int episode) {
-            if (liveBridge != null) liveBridge.extractEmbedStream(itemId, embedUrl, mediaType, season, episode);
+        public void extractEmbedStream(String requestId, String embedUrl, String refererUrl) {
+            MainActivity.this.startEmbedExtraction(requestId, embedUrl, refererUrl);
+        }
+
+        @JavascriptInterface
+        public void cancelEmbedExtract(String requestId) {
+            MainActivity.this.cancelEmbedExtraction(requestId);
         }
 
         @JavascriptInterface

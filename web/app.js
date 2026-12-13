@@ -26,6 +26,9 @@ const ITEMS = new Map();          // datos mínimos para "Mi lista"
 const cleanup = [];
 let routeToken = 0;
 let episodeRequestToken = 0;
+// Compuerta de anuncios de prueba en ⬇ Descargar / ↻ Renovar:
+// false = ejecuta la operación directo; true = vuelve a exigir /v1/stream/gate/*.
+const ENABLE_DOWNLOAD_ADS = false;
 const VAULT_MIN_FREE_BYTES = 2500000000;
 const GATE_DEVICE_ID_KEY = "cinenova_gate_device_id";
 const RENEW_OFFLINE_MESSAGE = "Conéctate a internet unos segundos para ver 1 anuncio y habilitar la película por 24 horas más";
@@ -366,6 +369,12 @@ function updateDownloadButtons(){
     button.textContent = offlineButtonLabel(record);
   });
 }
+function activeGatewayBaseUrl(){ return String(VIDEO_GATEWAY_URL || VIDEO_GATEWAY_DEFAULT || "").replace(/\/+$/, ""); }
+function downloadAppOrigin(){
+  const origin = String(window.location.origin || "");
+  return /^https?:\/\/localhost(:\d+)?$/i.test(origin) || /^capacitor:\/\//i.test(origin)
+    ? "https://novapelis.com" : origin;
+}
 async function startOfflineDownload(meta){
   if (!canUseOfflineDownloads()) return;
   if (releaseGateBusy) return toast("Hay una operación en curso.");
@@ -378,13 +387,17 @@ async function startOfflineDownload(meta){
   const episode = Number(meta.episode) || 0;
   const embedUrl = gatewayEmbedSrc(mediaType, tmdbId, season, episode);
   if (!embedUrl) return toast("No se pudo preparar la descarga.");
-  await runReleaseGate("download", meta, async (releaseToken) => {
+  const runStart = async (releaseToken) => {
     const deviceId = gateDeviceId();
     const separator = embedUrl.includes("?") ? "&" : "?";
-    const downloadUrl = `${embedUrl}${separator}rt=${encodeURIComponent(releaseToken)}&deviceId=${encodeURIComponent(deviceId)}`;
+    // Sin compuerta el token va vacío: la bóveda no exige releaseToken.
+    const downloadUrl = releaseToken
+      ? `${embedUrl}${separator}rt=${encodeURIComponent(releaseToken)}&deviceId=${encodeURIComponent(deviceId)}`
+      : embedUrl;
     const payload = {
       itemId: meta.itemId || "", tmdbId, mediaType, season, episode,
-      title: String(meta.title || ""), posterPath: String(meta.posterPath || "")
+      title: String(meta.title || ""), posterPath: String(meta.posterPath || ""),
+      gatewayUrl: activeGatewayBaseUrl(), gatewayKey: GATEWAY_API_KEY, appOrigin: downloadAppOrigin()
     };
     const result = vaultResult(vaultCall("startDownload", JSON.stringify(payload), downloadUrl));
     if (!result.ok){
@@ -396,7 +409,9 @@ async function startOfflineDownload(meta){
     toast("Descarga iniciada en segundo plano");
     refreshDownloads();
     return true;
-  });
+  };
+  if (!ENABLE_DOWNLOAD_ADS) return runStart("");
+  return runReleaseGate("download", meta, runStart);
 }
 async function runReleaseGate(action, item, onRelease, failureMessage){
   if (releaseGateBusy) return false;
@@ -506,14 +521,17 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
 }
 async function renewExpiredItem(item){
   if (!canUseOfflineDownloads()) return;
-  if (navigator.onLine === false) return toast(RENEW_OFFLINE_MESSAGE);
-  await runReleaseGate("renew", item, async () => {
+  // Sin anuncios la renovación es 100% local: ni siquiera requiere red.
+  if (ENABLE_DOWNLOAD_ADS && navigator.onLine === false) return toast(RENEW_OFFLINE_MESSAGE);
+  const runRenew = async () => {
     const result = vaultResult(vaultCall("renewDownload", item.itemId));
     if (!result.ok){ toast("No se pudo renovar la descarga."); return false; }
     toast("Disponible por 24 horas más");
     refreshDownloads();
     return true;
-  }, RENEW_OFFLINE_MESSAGE);
+  };
+  if (!ENABLE_DOWNLOAD_ADS) return runRenew();
+  return runReleaseGate("renew", item, runRenew, RENEW_OFFLINE_MESSAGE);
 }
 async function retryDownload(item){
   if (!canUseOfflineDownloads()) return;
@@ -592,7 +610,7 @@ function downloadCardHTML(item){
       <button class="btn ghost download-remove" data-vault="delete" data-item-id="${esc(item.itemId)}" type="button">🗑 Borrar</button>`;
   } else if (status === "expired"){
     stateHTML = `<span class="download-state dl-expired">Vencida (24h cumplidas)</span>`;
-    controlsHTML = `<button class="btn primary" data-vault="renew" data-item-id="${esc(item.itemId)}" type="button">↻ Renovar (1 anuncio)</button>
+    controlsHTML = `<button class="btn primary" data-vault="renew" data-item-id="${esc(item.itemId)}" type="button">${ENABLE_DOWNLOAD_ADS ? "↻ Renovar (1 anuncio)" : "↻ Renovar"}</button>
       <button class="btn ghost download-remove" data-vault="delete" data-item-id="${esc(item.itemId)}" type="button">🗑 Borrar</button>`;
   } else {
     stateHTML = `<span class="download-state dl-error">Error</span><span class="download-error">${reasonText}</span>`;

@@ -645,10 +645,13 @@ public class MainActivity extends BridgeActivity {
                 MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
                 target.dispatchTouchEvent(down);
                 down.recycle();
-                long upTime = SystemClock.uptimeMillis();
-                MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
-                target.dispatchTouchEvent(up);
-                up.recycle();
+                // El ACTION_UP se despacha 35 ms después para que el WebView lo trate como un toque real.
+                target.postDelayed(() -> {
+                    long upTime = SystemClock.uptimeMillis();
+                    MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
+                    target.dispatchTouchEvent(up);
+                    up.recycle();
+                }, 35L);
             });
         }
     }

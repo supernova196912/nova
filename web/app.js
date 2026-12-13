@@ -1856,6 +1856,15 @@ function tryNextNativeCandidate(){
   catch(e){ state.pendingId = ""; tryNextNativeCandidate(); }
 }
 window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType, finalRefererUrl) => {
+  // Reproductor TV propio: el stream llega ya envuelto en el proxy local.
+  if (tvPlayer && requestId === tvPlayer.pendingId){
+    const state = tvPlayer;
+    state.pendingId = "";
+    const url = String(streamUrl || "").trim();
+    if (!/^https?:\/\//i.test(url)){ tvNextCandidate(); return; }
+    tvStartVideo(url, String(streamType || "").toLowerCase() === "mp4" ? "mp4" : "m3u8");
+    return;
+  }
   const state = nativeEmbedRequest;
   if (!state || state.done || requestId !== state.pendingId) return;
   const url = String(streamUrl || "").trim();
@@ -1866,11 +1875,624 @@ window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType, finalRefer
   mountNativeDirectStream(state, url, streamType || "m3u8", finalRefererUrl || "");
 };
 window.__onCinenovaEmbedFailed = requestId => {
+  if (tvPlayer && requestId === tvPlayer.pendingId){
+    tvPlayer.pendingId = "";
+    tvNextCandidate();
+    return;
+  }
   const state = nativeEmbedRequest;
   if (!state || state.done || requestId !== state.pendingId) return;
   state.pendingId = "";
   tryNextNativeCandidate();
 };
+
+/* ===== REPRODUCTOR TV NATIVO (Android TV: overlay propio, sin iframes) ===== */
+let tvPlayer = null;
+let tvPlayerSeq = 0;
+let tvPlayerMountSeq = 0;
+const tvPlayerSeekGesture = { key: "", at: 0 };
+window.cinenovaTvPlayerActive = false;
+
+function buildTvPlayerOverlay(title){
+  const overlay = document.createElement("div");
+  overlay.id = "tvPlayerOverlay";
+  const video = document.createElement("video");
+  video.id = "tvPlayerVideo";
+  video.playsInline = true;
+  video.autoplay = true;
+  video.setAttribute("playsinline", "");
+  video.setAttribute("webkit-playsinline", "");
+  const spinner = document.createElement("div");
+  spinner.className = "tv-player-spinner";
+  spinner.innerHTML = '<div class="spinner"></div><span>Cargando película…</span>';
+  const topBar = document.createElement("div");
+  topBar.id = "tvPlayerTopBar";
+  topBar.setAttribute("role", "toolbar");
+  topBar.setAttribute("aria-label", "Controles del reproductor");
+  topBar.innerHTML = `
+    <button type="button" id="tvPlExit">← Salir</button>
+    <div id="tvPlTitle"></div>
+    <button type="button" id="tvPlLang">Idioma: LAT</button>
+    <button type="button" id="tvPlServer" aria-haspopup="menu" aria-expanded="false">Servidor: Cargando... (0/0) ▾</button>`;
+  const menu = document.createElement("div");
+  menu.id = "tvPlServerMenu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "Servidores disponibles");
+  menu.hidden = true;
+  const bottomBar = document.createElement("div");
+  bottomBar.id = "tvPlayerBottomBar";
+  bottomBar.innerHTML = `
+    <input type="range" id="tvPlSeek" min="0" max="1000" step="1" value="0" aria-label="Progreso">
+    <div class="tv-pl-bottom-row">
+      <span id="tvPlState">▶</span>
+      <span id="tvPlTime">00:00 / 00:00</span>
+      <button type="button" id="tvPlCc" aria-label="Subtítulos" hidden>CC</button>
+    </div>`;
+  $("#tvPlTitle", topBar).textContent = String(title || "");
+  overlay.append(video, spinner, topBar, menu, bottomBar);
+  return { overlay, video, spinner, topBar, menu, bottomBar };
+}
+
+function tvDestroyHlsOf(state){
+  if (!state) return;
+  const hls = state.hls;
+  state.hls = null;
+  if (hls){ try { hls.destroy(); } catch(e){} }
+}
+
+function tvSetSpinner(text){
+  const state = tvPlayer;
+  if (!state) return;
+  const label = state.spinner.querySelector("span");
+  if (label) label.textContent = text || "Cargando…";
+  state.spinner.classList.remove("hidden");
+}
+
+function tvHideSpinner(){
+  const state = tvPlayer;
+  if (state) state.spinner.classList.add("hidden");
+}
+
+function tvFmtTime(value){
+  const sec = Math.max(0, Math.floor(Number(value) || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? h + ":" : "") + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+}
+
+function tvUpdateTime(){
+  const state = tvPlayer;
+  if (!state) return;
+  const video = state.video;
+  const duration = Number(video.duration);
+  const finite = isFinite(duration) && duration > 0;
+  const time = $("#tvPlTime");
+  if (time) time.textContent = `${tvFmtTime(video.currentTime)} / ${finite ? tvFmtTime(duration) : "--:--"}`;
+  const seek = $("#tvPlSeek");
+  if (seek && finite && !state.seeking) seek.value = String(Math.round((Number(video.currentTime) / duration) * 1000));
+  const playState = $("#tvPlState");
+  if (playState) playState.textContent = video.paused ? "❚❚" : "▶";
+}
+
+function tvShowTopBar(focus){
+  const state = tvPlayer;
+  if (!state) return;
+  state.topBar.classList.add("visible");
+  if (focus){
+    const target = focus === "exit" ? $("#tvPlExit") : $("#tvPlServer");
+    try { target?.focus({preventScroll:true}); } catch(e){}
+  }
+  tvArmTopBar();
+}
+
+function tvHideTopBar(){
+  const state = tvPlayer;
+  if (!state) return;
+  if (state.menuOpen) return;
+  state.topBar.classList.remove("visible");
+  clearTimeout(state.topTimer);
+  if (document.activeElement?.closest?.("#tvPlayerTopBar,#tvPlServerMenu")){
+    try { document.activeElement.blur(); } catch(e){}
+  }
+}
+
+/** Auto-ocultamiento de la barra: 4 s, salvo pausa o menú de servidores abierto. */
+function tvArmTopBar(delay){
+  const state = tvPlayer;
+  if (!state) return;
+  clearTimeout(state.topTimer);
+  if (delay === 0) return;
+  state.topTimer = setTimeout(() => {
+    const live = tvPlayer;
+    if (!live || live.menuOpen) return;
+    if (live.video.paused && !live.video.ended) return;
+    tvHideTopBar();
+  }, delay || 4000);
+}
+
+function tvShowBottomBar(ms){
+  const state = tvPlayer;
+  if (!state) return;
+  state.bottomBar.classList.add("visible");
+  clearTimeout(state.bottomTimer);
+  state.bottomTimer = setTimeout(() => {
+    const live = tvPlayer;
+    if (!live) return;
+    if (live.video.paused && !live.video.ended) return;
+    live.bottomBar.classList.remove("visible");
+  }, ms || 3000);
+}
+
+function tvUpdateSwitchLabels(){
+  const state = tvPlayer;
+  if (!state) return;
+  const langBtn = $("#tvPlLang");
+  if (langBtn) langBtn.textContent = "Idioma: " + (state.lang === "ALL" ? "Todos" : (state.lang || "LAT"));
+  const serverBtn = $("#tvPlServer");
+  if (!serverBtn) return;
+  if (!state.candidates.length){ serverBtn.textContent = "Servidor: Cargando... (0/0) ▾"; return; }
+  const current = state.candidates[state.index];
+  const base = current ? String(current.server || current.label || current.provider || "Servidor") : "Servidor";
+  const lang = current?.language ? ` · ${current.language}` : "";
+  serverBtn.textContent = `Servidor: ${base}${lang} (${state.index + 1}/${state.candidates.length}) ▾`;
+}
+
+function tvCycleLanguage(){
+  const state = tvPlayer;
+  if (!state) return;
+  const available = ["LAT", "ESP", "SUB", "ALL"].filter(lang =>
+    lang === "ALL" || state.candidates.some(c => String(c.language || "").toUpperCase() === lang));
+  if (!available.length) return;
+  const at = available.indexOf(state.lang);
+  state.lang = available[(at + 1 + available.length) % available.length] || "ALL";
+  tvUpdateSwitchLabels();
+  if (state.menuOpen) tvToggleServerMenu(true);
+}
+
+function tvMenuCandidates(){
+  const state = tvPlayer;
+  if (!state) return [];
+  if (state.lang === "ALL") return state.candidates;
+  const ofLang = state.candidates.filter(c => String(c.language || "").toUpperCase() === state.lang);
+  return ofLang.length ? ofLang : state.candidates;
+}
+
+function tvToggleServerMenu(force){
+  const state = tvPlayer;
+  if (!state) return;
+  if (state.menuOpen && force !== true){ tvCloseServerMenu(true); return; }
+  if (state.menuOpen) return;
+  const list = tvMenuCandidates();
+  if (!list.length) return;
+  const menu = state.menu;
+  menu.innerHTML = "";
+  list.forEach((candidate, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "tv-pl-server-item";
+    const label = String(candidate.server || candidate.label || candidate.provider || "Servidor");
+    const extra = [candidate.language, candidate.quality].filter(Boolean).join(" · ");
+    button.textContent = `${label}${extra ? ` · ${extra}` : ""} (${index + 1}/${list.length})`;
+    if (state.candidates.indexOf(candidate) === state.index) button.classList.add("active");
+    button.addEventListener("click", () => tvSelectServer(candidate));
+    menu.append(button);
+  });
+  menu.hidden = false;
+  state.menuOpen = true;
+  $("#tvPlServer")?.setAttribute("aria-expanded", "true");
+  // Menú abierto: sin auto-ocultamiento de la barra superior.
+  tvArmTopBar(0);
+  const items = $$(".tv-pl-server-item", menu);
+  const activeAt = list.findIndex(c => state.candidates.indexOf(c) === state.index);
+  const target = items[activeAt >= 0 ? activeAt : 0];
+  if (target){
+    try { target.focus({preventScroll:true}); target.scrollIntoView?.({block:"nearest"}); } catch(e){}
+  }
+}
+
+function tvCloseServerMenu(refocus){
+  const state = tvPlayer;
+  if (!state) return;
+  state.menu.hidden = true;
+  state.menu.innerHTML = "";
+  state.menuOpen = false;
+  $("#tvPlServer")?.setAttribute("aria-expanded", "false");
+  if (refocus){ try { $("#tvPlServer")?.focus({preventScroll:true}); } catch(e){} }
+  tvArmTopBar();
+}
+
+function tvSelectServer(candidate){
+  const state = tvPlayer;
+  if (!state) return;
+  tvCloseServerMenu(false);
+  const index = state.candidates.indexOf(candidate);
+  if (index < 0 || index === state.index){
+    try { $("#tvPlServer")?.focus({preventScroll:true}); } catch(e){}
+    return;
+  }
+  state.lang = String(candidate.language || "").toUpperCase() || state.lang;
+  tvPlayCandidate(index, "Cambiando servidor…");
+  tvShowTopBar("server");
+}
+
+function tvMoveTopBarFocus(direction){
+  const state = tvPlayer;
+  if (!state) return;
+  const list = [$("#tvPlExit"), $("#tvPlLang"), $("#tvPlServer")].filter(el => el);
+  if (!list.length) return;
+  const at = list.indexOf(document.activeElement);
+  const next = list[at < 0 ? (direction < 0 ? list.length - 1 : 0) : (at + direction + list.length) % list.length];
+  try { next?.focus({preventScroll:true}); } catch(e){}
+  tvArmTopBar();
+}
+
+function tvMoveServerMenuFocus(direction){
+  const items = $$("#tvPlServerMenu .tv-pl-server-item");
+  if (!items.length) return;
+  const at = items.indexOf(document.activeElement);
+  const next = items[at < 0 ? (direction < 0 ? items.length - 1 : 0) : (at + direction + items.length) % items.length];
+  try { next?.focus({preventScroll:true}); next?.scrollIntoView?.({block:"nearest"}); } catch(e){}
+}
+
+function tvSeek(delta){
+  const state = tvPlayer;
+  if (!state) return;
+  const video = state.video;
+  const duration = Number(video.duration);
+  let next = (Number(video.currentTime) || 0) + delta;
+  if (isFinite(duration) && duration > 0) next = Math.min(duration - 0.5, next);
+  try { video.currentTime = Math.max(0, next); } catch(e){}
+  tvUpdateTime();
+  tvShowBottomBar(2500);
+}
+
+function tvRefreshCcButton(){
+  const state = tvPlayer;
+  if (!state) return;
+  const tracks = state.video.textTracks ? Array.from(state.video.textTracks) : [];
+  const cc = $("#tvPlCc");
+  if (!cc) return;
+  cc.hidden = !tracks.length;
+  const showing = tracks.some(t => t.mode === "showing");
+  cc.classList.toggle("on", showing);
+  cc.setAttribute("aria-label", showing ? "Subtítulos activados" : "Subtítulos desactivados");
+}
+
+function tvToggleSubtitles(){
+  const state = tvPlayer;
+  if (!state) return;
+  const tracks = state.video.textTracks ? Array.from(state.video.textTracks) : [];
+  if (!tracks.length) return;
+  const showing = tracks.some(t => t.mode === "showing");
+  if (showing){
+    tracks.forEach(t => { t.mode = "disabled"; });
+  } else {
+    const first = tracks.find(t => t.kind === "subtitles" || t.kind === "captions") || tracks[0];
+    tracks.forEach(t => { t.mode = t === first ? "showing" : "disabled"; });
+  }
+  tvRefreshCcButton();
+  tvShowBottomBar(2500);
+}
+
+function tvNextCandidate(){
+  const state = tvPlayer;
+  if (!state) return;
+  if (state.index + 1 >= state.candidates.length){
+    tvPlayerError("No se pudo reproducir este título. Pulsa ← Salir para volver.");
+    return;
+  }
+  tvPlayCandidate(state.index + 1, "Cambiando servidor…");
+}
+
+function tvPlayerError(message){
+  const state = tvPlayer;
+  if (!state) return;
+  tvDestroyHlsOf(state);
+  state.error = true;
+  tvSetSpinner(message || "No se pudo reproducir este título.");
+  tvShowTopBar("exit");
+}
+
+function tvStartVideo(url, kind){
+  const state = tvPlayer;
+  if (!state) return;
+  const video = state.video;
+  const mount = ++tvPlayerMountSeq;
+  state.mount = mount;
+  state.error = false;
+  tvDestroyHlsOf(state);
+  try { video.pause(); } catch(e){}
+  tvSetSpinner(state.firstPlay ? "Cargando película…" : "Cambiando servidor…");
+  state.firstPlay = false;
+  if (kind === "mp4" || !(window.Hls && window.Hls.isSupported())){
+    video.src = url;
+    try { video.play().catch(() => {}); } catch(e){}
+    return;
+  }
+  // HLS siempre con Hls.js y búfer amplio; el proxy local evita CORS/Referer.
+  const hls = new window.Hls({
+    maxBufferLength: 180,
+    maxMaxBufferLength: 300,
+    maxBufferSize: 120000000,
+    backBufferLength: 30,
+    manifestLoadingTimeOut: 15000,
+    manifestLoadingMaxRetry: 2,
+    fragLoadingMaxRetry: 2
+  });
+  state.hls = hls;
+  hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+    if (!tvPlayer || tvPlayer.hls !== hls) return;
+    try { video.play().catch(() => {}); } catch(e){}
+  });
+  hls.on(window.Hls.Events.ERROR, (event, data) => {
+    if (!tvPlayer || tvPlayer.hls !== hls || !data || data.fatal !== true) return;
+    tvNextCandidate();
+  });
+  hls.loadSource(url);
+  hls.attachMedia(video);
+}
+
+function tvPlayCandidate(index, statusText){
+  const state = tvPlayer;
+  if (!state) return;
+  const candidate = state.candidates[index];
+  if (!candidate){ tvPlayerError("No hay servidores disponibles."); return; }
+  state.index = index;
+  if (state.pendingId){ try { window.CinenovaVault?.cancelEmbedExtract?.(state.pendingId); } catch(e){} }
+  state.pendingId = "";
+  tvUpdateSwitchLabels();
+  tvSetSpinner(statusText || "Cambiando servidor…");
+  const kind = String(candidate.kind || "").toLowerCase();
+  if (kind === "hls" || kind === "mp4"){
+    const url = absoluteGatewayStreamUrl(candidate.url);
+    if (!url){ tvNextCandidate(); return; }
+    const headers = candidate.headers || {};
+    let local = "";
+    try {
+      local = String(window.CinenovaVault?.createLocalStreamUrl?.(
+        url,
+        String(candidate.referer || headers.Referer || headers.referer || ""),
+        String(headers.Origin || headers.origin || ""),
+        "", "", kind
+      ) || "");
+    } catch(e){ local = ""; }
+    tvStartVideo(/^https?:\/\//i.test(local) ? local : url, kind === "mp4" ? "mp4" : "m3u8");
+    return;
+  }
+  const embedUrl = directEmbedUrlOf(candidate);
+  if (!embedUrl){ tvNextCandidate(); return; }
+  const extractor = window.CinenovaVault?.extractEmbedStream;
+  if (typeof extractor !== "function"){ tvNextCandidate(); return; }
+  const reqId = `tvpl-${Date.now().toString(36)}-${++tvPlayerSeq}`;
+  state.pendingId = reqId;
+  try { extractor.call(window.CinenovaVault, reqId, embedUrl, candidateRefererOf(candidate)); }
+  catch(e){ state.pendingId = ""; tvNextCandidate(); }
+}
+
+function wireTvPlayerUi(parts){
+  const { overlay, video } = parts;
+  $("#tvPlExit", overlay).addEventListener("click", () => closeTvPlayer());
+  $("#tvPlLang", overlay).addEventListener("click", () => tvCycleLanguage());
+  $("#tvPlServer", overlay).addEventListener("click", () => tvToggleServerMenu());
+  $("#tvPlCc", overlay).addEventListener("click", () => tvToggleSubtitles());
+  const seek = $("#tvPlSeek", overlay);
+  seek.addEventListener("input", () => {
+    const state = tvPlayer;
+    if (!state) return;
+    state.seeking = true;
+    const duration = Number(video.duration);
+    if (isFinite(duration) && duration > 0){
+      try { video.currentTime = (Number(seek.value) / 1000) * duration; } catch(e){}
+    }
+  });
+  seek.addEventListener("change", () => {
+    const state = tvPlayer;
+    if (state) state.seeking = false;
+    try { seek.blur(); } catch(e){}
+    tvShowBottomBar(2500);
+  });
+  video.addEventListener("loadedmetadata", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    tvRefreshCcButton();
+    tvUpdateTime();
+  });
+  video.addEventListener("timeupdate", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
+  video.addEventListener("durationchange", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
+  video.addEventListener("playing", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    tvHideSpinner();
+    tvUpdateTime();
+    tvShowBottomBar(3000);
+  });
+  video.addEventListener("pause", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    tvUpdateTime();
+    tvShowBottomBar(3000);
+  });
+  video.addEventListener("ended", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    tvUpdateTime();
+    tvShowTopBar("exit");
+  });
+  video.addEventListener("error", () => {
+    const state = tvPlayer;
+    if (!state || state.video !== video || state.mount !== tvPlayerMountSeq) return;
+    if (state.error) return;
+    tvNextCandidate();
+  });
+  video.addEventListener("click", () => {
+    if (tvPlayer && tvPlayer.video === video && !tvPlayer.menuOpen) handleTvPlayerKey("Enter");
+  });
+}
+
+async function openTvPlayerOverlay(opts){
+  cancelNativeEmbedRequest();
+  removeAppPlayerOverlays();
+  $$(".player-frame.player-fullscreen").forEach(player => player.classList.remove("player-fullscreen"));
+  document.body.classList.remove("gateway-player-active");
+  const parts = buildTvPlayerOverlay(opts.title);
+  document.body.append(parts.overlay);
+  window.cinenovaTvPlayerActive = true;
+  window.CinenovaTvRemote?.setPlayerFullscreen(true);
+  tvPlayer = {
+    opts,
+    overlay: parts.overlay,
+    video: parts.video,
+    spinner: parts.spinner,
+    topBar: parts.topBar,
+    menu: parts.menu,
+    bottomBar: parts.bottomBar,
+    hls: null,
+    candidates: [],
+    index: -1,
+    lang: "LAT",
+    pendingId: "",
+    topTimer: 0,
+    bottomTimer: 0,
+    menuOpen: false,
+    seeking: false,
+    error: false,
+    firstPlay: true,
+    mount: 0
+  };
+  wireTvPlayerUi(parts);
+  tvUpdateSwitchLabels();
+  tvSetSpinner("Cargando película…");
+  const list = sortCandidatesByLanguage(
+    await fetchGatewaySources(opts.type, opts.id, opts.season, opts.episode));
+  if (!tvPlayer || !parts.overlay.isConnected) return; // se cerró mientras cargaban las fuentes
+  tvPlayer.candidates = list;
+  tvUpdateSwitchLabels();
+  if (!list.length){
+    tvPlayerError("No hay servidores disponibles para este título. Pulsa ← Salir para volver.");
+    return;
+  }
+  tvPlayCandidate(0, "Cargando película…");
+}
+
+function closeTvPlayer(){
+  const state = tvPlayer;
+  if (!state) return;
+  tvPlayer = null;
+  window.cinenovaTvPlayerActive = false;
+  if (state.pendingId){ try { window.CinenovaVault?.cancelEmbedExtract?.(state.pendingId); } catch(e){} }
+  tvDestroyHlsOf(state);
+  try {
+    state.video.pause();
+    state.video.removeAttribute("src");
+    state.video.load();
+  } catch(e){}
+  clearTimeout(state.topTimer);
+  clearTimeout(state.bottomTimer);
+  state.overlay.remove();
+  document.body.classList.remove("player-open");
+  window.CinenovaTvRemote?.setPlayerFullscreen(false);
+  if (isTvMode) requestAnimationFrame(() => {
+    const saved = tvPlaybackReturn;
+    tvPlaybackReturn = null;
+    if (saved && (location.hash || "#/") === saved.hash){
+      if (saved.categoryIndex != null) tvCategoryIndex = saved.categoryIndex;
+      const card = saved.itemId ? $(`#app .card[data-tv-id="${saved.itemId}"]`) : null;
+      if (card){
+        card.focus({preventScroll:true});
+        card.scrollIntoView?.({block:"nearest",inline:"nearest"});
+        tvUpdateFocusInfo(card);
+        lastPlaybackTrigger = null;
+        return;
+      }
+    }
+    const context = currentPlayerContext;
+    const playedEpisode = context?.type === "tv"
+      ? $$(".episode-list .episode-card, .episode-grid .episode-card").find(card =>
+        Number(card.dataset.season) === Number(context.season) && Number(card.dataset.episode) === Number(context.episode))
+      : null;
+    const target = (lastPlaybackTrigger?.isConnected ? lastPlaybackTrigger : null)
+      || playedEpisode?.querySelector(".episode-link")
+      || playedEpisode
+      || $("[data-act='play-detail']")
+      || $(".episode-card");
+    try { target?.focus({preventScroll:true}); target?.scrollIntoView?.({block:"nearest"}); } catch(e){}
+    lastPlaybackTrigger = null;
+  });
+}
+
+/** Mapa único del control remoto D-Pad del reproductor TV propio. */
+function handleTvPlayerKey(rawKey){
+  const state = tvPlayer;
+  if (!state) return false;
+  const key = String(rawKey === "Spacebar" ? " " : rawKey);
+  const enter = key === "Enter" || key === "OK" || key === " " || key === "MediaPlayPause";
+  const back = key === "Escape" || key === "Backspace" || key === "BrowserBack" || key === "GoBack";
+  const arrows = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(key);
+  if (!enter && !back && !arrows) return false;
+  // 1) Lista de servidores abierta: solo navega el menú.
+  if (state.menuOpen){
+    if (key === "ArrowUp" || key === "ArrowDown"){
+      tvMoveServerMenuFocus(key === "ArrowUp" ? -1 : 1);
+      return true;
+    }
+    if (enter){
+      document.activeElement?.closest?.("#tvPlServerMenu .tv-pl-server-item")?.click();
+      return true;
+    }
+    if (back || key === "ArrowLeft"){
+      tvCloseServerMenu(true);
+      return true;
+    }
+    return true;
+  }
+  // 2) Barra superior visible: navegación entre Salir/Idioma/Servidor.
+  if (state.topBar.classList.contains("visible")){
+    if (key === "ArrowLeft" || key === "ArrowRight"){
+      tvMoveTopBarFocus(key === "ArrowLeft" ? -1 : 1);
+      return true;
+    }
+    if (enter){
+      document.activeElement?.closest?.("#tvPlayerTopBar button")?.click();
+      tvArmTopBar();
+      return true;
+    }
+    if (key === "ArrowDown"){ tvHideTopBar(); return true; }
+    if (back){ closeTvPlayer(); return true; }
+    return true;
+  }
+  // 3) Viendo la película: controles directos del video.
+  if (key === "ArrowUp"){ tvShowTopBar("server"); return true; }
+  if (enter){
+    if (document.activeElement?.id === "tvPlCc"){ tvToggleSubtitles(); return true; }
+    const video = state.video;
+    try { video.paused ? video.play().catch(() => {}) : video.pause(); } catch(e){}
+    tvUpdateTime();
+    tvShowBottomBar(3000);
+    return true;
+  }
+  if (key === "ArrowLeft" || key === "ArrowRight"){
+    // 10 s por pulsación; flecha mantenida (repetición): 30 s.
+    const now = Date.now();
+    const held = tvPlayerSeekGesture.key === key && now - tvPlayerSeekGesture.at < 700;
+    tvPlayerSeekGesture.key = key;
+    tvPlayerSeekGesture.at = now;
+    tvSeek((key === "ArrowRight" ? 1 : -1) * (held ? 30 : 10));
+    return true;
+  }
+  if (key === "ArrowDown"){
+    tvShowBottomBar(3000);
+    const cc = $("#tvPlCc");
+    if (cc && !cc.hidden){ try { cc.focus({preventScroll:true}); } catch(e){} }
+    return true;
+  }
+  if (back){ closeTvPlayer(); return true; }
+  return false;
+}
+
+window.cinenovaTvPlayerKey = key => handleTvPlayerKey(key);
+window.addEventListener("keydown", e => {
+  if (!window.cinenovaTvPlayerActive || !tvPlayer) return;
+  if (handleTvPlayerKey(e.key)){
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+
 function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, options = {}){
   const numericId = String(id).match(/^\d+/)?.[0] || "";
   if (!numericId) return toast("No se pudo identificar este título.");
@@ -1902,6 +2524,11 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     const menu = $(".player-server-menu", ui); if (menu) menu.hidden = true;
     $(".player-server-toggle", ui)?.setAttribute("aria-expanded", "false");
   });
+  // Android TV nativo: reproductor propio sin iframes (video + Hls.js + proxy local).
+  if (isNativeApp() && isTvMode){
+    openTvPlayerOverlay({ type, id, season, episode, title: displayTitle, trigger });
+    return;
+  }
   const overlayPlayback = isNativeApp() || isTvMode;
   const gatewaySrc = gatewayEmbedSrc(type, id, season, episode);
   if (!gatewaySrc) return toast("No se pudo preparar el reproductor del gateway.");

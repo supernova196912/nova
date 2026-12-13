@@ -120,6 +120,7 @@ public class MainActivity extends BridgeActivity {
     private volatile EmbedStreamExtractor activeEmbedExtractor;
     private volatile String activeEmbedRequestId = "";
     private LiveStreamBridge liveBridge;
+    private LocalStreamProxy streamProxy;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -162,6 +163,10 @@ public class MainActivity extends BridgeActivity {
         webView.addJavascriptInterface(vault, "CinenovaVault");
         // Las descargas offline siguen siendo exclusivas del móvil.
         if (!detectTelevisionDevice()) vault.reconcileOnStartup();
+        // Proxy HTTP local de streams en vivo: CORS y Referer/UA/Cookie se resuelven
+        // dentro del dispositivo para el reproductor TV propio (Hls.js sin iframes).
+        streamProxy = new LocalStreamProxy();
+        streamProxy.start();
 
         webView.setWebViewClient(new BridgeWebViewClient(bridge) {
             @Override
@@ -700,9 +705,12 @@ public class MainActivity extends BridgeActivity {
                     String jsKey = JSONObject.quote(playerKey);
                     WebView webView = bridge == null ? null : bridge.getWebView();
                     if (webView != null) {
-                        runOnUiThread(() -> webView.evaluateJavascript(
-                            "window.cinenovaForwardPlayerKey && window.cinenovaForwardPlayerKey(" + jsKey + ")", null
-                        ));
+                        // El reproductor TV propio (overlay en nova) tiene su propio mapa de
+                        // teclas; si no está activo, sigue el puente del iframe del gateway.
+                        String script = "window.cinenovaTvPlayerActive===true"
+                            + "?(window.cinenovaTvPlayerKey&&window.cinenovaTvPlayerKey(" + jsKey + "))"
+                            + ":(window.cinenovaForwardPlayerKey&&window.cinenovaForwardPlayerKey(" + jsKey + "))";
+                        runOnUiThread(() -> webView.evaluateJavascript(script, null));
                     }
                 }
                 // Consumir DOWN y UP impide que el WebView/iframe reciba la tecla.
@@ -717,6 +725,7 @@ public class MainActivity extends BridgeActivity {
         cancelEmbedExtraction("");
         if (vault != null) vault.shutdown();
         if (liveBridge != null) liveBridge.shutdown();
+        if (streamProxy != null) streamProxy.stop();
         super.onDestroy();
     }
 
@@ -942,6 +951,308 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** Sesión de un stream en vivo servida por el proxy local (cabeceras exactas del embed). */
+    private static final class ProxySession {
+        String targetUrl;
+        String referer;
+        String origin;
+        String userAgent;
+        String cookie;
+        String streamType;
+    }
+
+    /**
+     * Proxy HTTP en 127.0.0.1 (puerto dinámico) para streams en vivo del reproductor
+     * TV propio: evita CORS y hotlinking reenviando Referer/Origin/User-Agent/Cookie
+     * reales, siguiendo 301/302/307/308, reescribiendo manifiestos HLS (variantes,
+     * pistas, llaves y segmentos) hacia /live/&lt;id&gt;/seg?u=&lt;url&gt; y transmitiendo los
+     * bytes con soporte de Range para adelantar/atrasar con fluidez.
+     */
+    private final class LocalStreamProxy implements Runnable {
+        private final ExecutorService pool = Executors.newCachedThreadPool();
+        private final Map<String, ProxySession> sessions = new java.util.concurrent.ConcurrentHashMap<>();
+        private ServerSocket serverSocket;
+        private volatile boolean running;
+
+        void start() {
+            try {
+                serverSocket = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"));
+                running = true;
+                Thread thread = new Thread(this, "cinenova-stream-proxy");
+                thread.setDaemon(true);
+                thread.start();
+            } catch (IOException ignored) {
+                running = false;
+            }
+        }
+
+        boolean isRunning() {
+            return running && serverSocket != null;
+        }
+
+        /** Registra la sesión y devuelve http://127.0.0.1:<puerto>/live/<id>/master.m3u8 (o /video.mp4). */
+        String registerProxyStream(String targetUrl, String referer, String origin,
+                                  String userAgent, String cookie, String streamType) {
+            if (serverSocket == null) return "";
+            String url = targetUrl == null ? "" : targetUrl.trim();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
+            ProxySession session = new ProxySession();
+            session.targetUrl = url;
+            session.referer = referer == null ? "" : referer.trim();
+            session.origin = origin == null ? "" : origin.trim();
+            session.userAgent = userAgent == null ? "" : userAgent.trim();
+            session.cookie = cookie == null ? "" : cookie.trim();
+            session.streamType = "mp4".equalsIgnoreCase(streamType) ? "mp4" : "m3u8";
+            String sessionId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            sessions.put(sessionId, session);
+            String name = "mp4".equals(session.streamType) ? "video.mp4" : "master.m3u8";
+            return "http://127.0.0.1:" + serverSocket.getLocalPort() + "/live/" + sessionId + "/" + name;
+        }
+
+        void stop() {
+            running = false;
+            sessions.clear();
+            try { if (serverSocket != null) serverSocket.close(); } catch (IOException ignored) {}
+            pool.shutdownNow();
+        }
+
+        @Override
+        public void run() {
+            while (running) {
+                try {
+                    final Socket socket = serverSocket.accept();
+                    pool.execute(() -> handle(socket));
+                } catch (IOException error) {
+                    if (!running) break;
+                }
+            }
+        }
+
+        private String proxied(String sessionId, String absoluteUrl) {
+            try {
+                return "http://127.0.0.1:" + serverSocket.getLocalPort() + "/live/" + sessionId
+                    + "/seg?u=" + java.net.URLEncoder.encode(absoluteUrl, "UTF-8");
+            } catch (Exception error) {
+                return absoluteUrl;
+            }
+        }
+
+        private String resolve(String base, String reference) {
+            try { return new URL(new URL(base), reference).toString(); } catch (Exception error) { return reference; }
+        }
+
+        /** Reescribe variantes, pistas de audio, llaves EXT-X-KEY y segmentos hacia el proxy. */
+        private String rewriteManifest(String manifest, String baseUrl, String sessionId) {
+            StringBuilder out = new StringBuilder();
+            Pattern uriAttr = Pattern.compile("URI=\"([^\"]+)\"");
+            for (String raw : manifest.replace("\uFEFF", "").split("\\r?\\n")) {
+                String line = raw.trim();
+                if (line.isEmpty()) {
+                    out.append('\n');
+                } else if (line.startsWith("#")) {
+                    Matcher matcher = uriAttr.matcher(line);
+                    StringBuffer rewritten = new StringBuffer();
+                    while (matcher.find()) {
+                        String proxied = proxied(sessionId, resolve(baseUrl, matcher.group(1)));
+                        matcher.appendReplacement(rewritten, Matcher.quoteReplacement("URI=\"" + proxied + "\""));
+                    }
+                    matcher.appendTail(rewritten);
+                    out.append(rewritten).append('\n');
+                } else {
+                    out.append(proxied(sessionId, resolve(baseUrl, line))).append('\n');
+                }
+            }
+            return out.toString();
+        }
+
+        private void handle(Socket socket) {
+            try {
+                socket.setSoTimeout(15000);
+                BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
+                String requestLine = reader.readLine();
+                if (requestLine == null) return;
+                if (requestLine.startsWith("OPTIONS ")) {
+                    respond(socket, 204, "text/plain", new byte[0], null);
+                    return;
+                }
+                String range = null;
+                String line;
+                while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                    if (line.toLowerCase(Locale.ROOT).startsWith("range:")) range = line.substring(6).trim();
+                }
+                String[] words = requestLine.split(" ");
+                String path = words.length > 1 ? words[1] : "";
+                String[] parts = path.split("/");
+                boolean head = requestLine.startsWith("HEAD ");
+                // Ruta servida: /live/<sessionId>/<nombre>?u=<url>
+                if (parts.length < 4 || !"live".equals(parts[1])) {
+                    respond(socket, 404, "text/plain", new byte[0], null);
+                    return;
+                }
+                ProxySession session = sessions.get(parts[2]);
+                if (session == null) {
+                    respond(socket, 404, "text/plain", new byte[0], null);
+                    return;
+                }
+                String target = queryParam(path, "u");
+                if (target.isEmpty()) target = session.targetUrl;
+                serveStream(socket, session, parts[2], target, range, head);
+            } catch (Exception ignored) {
+                try { respond(socket, 500, "text/plain", new byte[0], null); } catch (Exception inner) {}
+            } finally {
+                try { socket.getOutputStream().flush(); } catch (IOException ignored) {}
+                try { socket.shutdownOutput(); } catch (IOException ignored) {}
+                try { socket.close(); } catch (IOException ignored) {}
+            }
+        }
+
+        private void serveStream(Socket socket, ProxySession session, String sessionId,
+                                 String target, String range, boolean head) throws IOException {
+            String lowerTarget = target.toLowerCase(Locale.ROOT);
+            if (!lowerTarget.startsWith("http://") && !lowerTarget.startsWith("https://")) {
+                respond(socket, 403, "text/plain", new byte[0], null);
+                return;
+            }
+            HttpURLConnection link = null;
+            try {
+                // Redirecciones manuales: HttpURLConnection no cruza de https a http.
+                URL current = new URL(target);
+                int code = 0;
+                for (int hop = 0; hop < 5; hop += 1) {
+                    link = (HttpURLConnection) current.openConnection();
+                    link.setConnectTimeout(15000);
+                    link.setReadTimeout(20000);
+                    link.setInstanceFollowRedirects(false);
+                    link.setRequestMethod(head ? "HEAD" : "GET");
+                    applyHeaders(link, session, range);
+                    code = link.getResponseCode();
+                    if (code == 301 || code == 302 || code == 307 || code == 308) {
+                        String location = link.getHeaderField("Location");
+                        URL next = location == null || location.isEmpty() ? null : new URL(current, location);
+                        link.disconnect();
+                        link = null;
+                        if (next == null) {
+                            respond(socket, 404, "text/plain", new byte[0], null);
+                            return;
+                        }
+                        current = next;
+                        continue;
+                    }
+                    break;
+                }
+                if (code >= 400) {
+                    respond(socket, code, "text/plain", new byte[0], null);
+                    return;
+                }
+                String type = link.getContentType() == null ? "" : link.getContentType();
+                String lowerType = type.toLowerCase(Locale.ROOT);
+                long length = link.getContentLengthLong();
+                String contentRange = link.getHeaderField("Content-Range");
+                int status = code == 206 ? 206 : 200;
+                boolean maybeManifest = lowerType.contains("mpegurl") || lowerTarget.contains(".m3u8")
+                    || (length >= 0 && length < 4L * 1024 * 1024
+                        && (lowerType.startsWith("text/") || lowerType.contains("octet-stream") || lowerType.isEmpty())
+                        && !lowerTarget.contains(".ts") && !lowerTarget.contains(".m4s")
+                        && !lowerTarget.contains(".mp4"));
+                if (maybeManifest && !head) {
+                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                    try (InputStream input = link.getInputStream()) {
+                        byte[] chunk = new byte[16384];
+                        int read;
+                        while ((read = input.read(chunk)) != -1) {
+                            buffer.write(chunk, 0, read);
+                            if (buffer.size() > 8 * 1024 * 1024) break;
+                        }
+                    }
+                    byte[] bytes = buffer.toByteArray();
+                    String text = new String(bytes, StandardCharsets.UTF_8).replace("\uFEFF", "");
+                    if (text.trim().startsWith("#EXTM3U")) {
+                        String base = link.getURL() == null ? target : link.getURL().toString();
+                        byte[] body = rewriteManifest(text, base, sessionId).getBytes(StandardCharsets.UTF_8);
+                        respond(socket, 200, "application/vnd.apple.mpegurl", body, null);
+                        return;
+                    }
+                    respond(socket, status, type.isEmpty() ? "application/octet-stream" : type, bytes, contentRange);
+                    return;
+                }
+                writeHead(socket, status, type.isEmpty() ? "application/octet-stream" : type, length, contentRange);
+                if (head) {
+                    socket.getOutputStream().flush();
+                    return;
+                }
+                BufferedOutputStream out = new BufferedOutputStream(socket.getOutputStream());
+                try (InputStream input = link.getInputStream()) {
+                    byte[] chunk = new byte[8192];
+                    int read;
+                    while ((read = input.read(chunk)) != -1) out.write(chunk, 0, read);
+                }
+                out.flush();
+            } finally {
+                if (link != null) link.disconnect();
+            }
+        }
+
+        private void applyHeaders(HttpURLConnection link, ProxySession session, String range) {
+            link.setRequestProperty("User-Agent",
+                session.userAgent == null || session.userAgent.isEmpty() ? VAULT_USER_AGENT : session.userAgent);
+            if (session.referer != null && !session.referer.isEmpty()) link.setRequestProperty("Referer", session.referer);
+            if (session.origin != null && !session.origin.isEmpty()) link.setRequestProperty("Origin", session.origin);
+            String cookie = session.cookie == null ? "" : session.cookie;
+            if (cookie.isEmpty()) cookie = cookieForUrl(session.targetUrl);
+            if (!cookie.isEmpty()) link.setRequestProperty("Cookie", cookie);
+            if (range != null && !range.isEmpty()) link.setRequestProperty("Range", range);
+            link.setRequestProperty("Accept", "*/*");
+        }
+
+        private String queryParam(String path, String name) {
+            int at = path.indexOf('?');
+            if (at < 0) return "";
+            for (String pair : path.substring(at + 1).split("&")) {
+                int eq = pair.indexOf('=');
+                String key = eq >= 0 ? pair.substring(0, eq) : pair;
+                if (!name.equals(key)) continue;
+                try {
+                    return java.net.URLDecoder.decode(eq >= 0 ? pair.substring(eq + 1) : "", "UTF-8");
+                } catch (Exception error) {
+                    return "";
+                }
+            }
+            return "";
+        }
+
+        private void respond(Socket socket, int status, String contentType,
+                             byte[] body, String contentRange) throws IOException {
+            writeHead(socket, status, contentType, body.length, contentRange);
+            if (body.length > 0) socket.getOutputStream().write(body);
+            socket.getOutputStream().flush();
+        }
+
+        private void writeHead(Socket socket, int status, String contentType,
+                               long length, String contentRange) throws IOException {
+            String reason;
+            if (status == 200) reason = "OK";
+            else if (status == 206) reason = "Partial Content";
+            else if (status == 204) reason = "No Content";
+            else if (status == 403) reason = "Forbidden";
+            else if (status == 404) reason = "Not Found";
+            else if (status == 416) reason = "Range Not Satisfiable";
+            else reason = "Error";
+            StringBuilder head = new StringBuilder("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
+                .append("Content-Type: ").append(contentType).append("\r\n")
+                .append(length >= 0 ? "Content-Length: " + length + "\r\n" : "")
+                .append("Accept-Ranges: bytes\r\n")
+                .append("Access-Control-Allow-Origin: *\r\n")
+                .append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+                .append("Access-Control-Allow-Headers: *\r\n")
+                .append("Cache-Control: no-store\r\n")
+                .append("Connection: close\r\n");
+            if (contentRange != null) head.append("Content-Range: ").append(contentRange).append("\r\n");
+            head.append("\r\n");
+            socket.getOutputStream().write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+        }
+    }
+
     /** URL real de un embed: .m3u8 (/master,/playlist,/manifest) o .mp4, nunca segmentos ni anuncios. */
     private boolean isEmbedStreamUrl(String url) {
         String value = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
@@ -1039,7 +1350,9 @@ public class MainActivity extends BridgeActivity {
                                     new ByteArrayInputStream(new byte[0]));
                             }
                             if (isEmbedStreamUrl(uri.toString())) {
-                                deliver(uri.toString(), requestHeader(request, "Referer"));
+                                deliver(uri.toString(), requestHeader(request, "Referer"),
+                                    requestHeader(request, "Origin"), requestHeader(request, "User-Agent"),
+                                    cookieForUrl(uri.toString()));
                             }
                             return super.shouldInterceptRequest(view, request);
                         }
@@ -1052,17 +1365,22 @@ public class MainActivity extends BridgeActivity {
             });
         }
 
-        /** Entrega el primer stream válido y destruye el WebView oculto. */
-        void deliver(String streamUrl, String finalReferer) {
+        /**
+         * Entrega el primer stream válido ya envuelto en el proxy local: el WebView
+         * reproduce http://127.0.0.1:<puerto>/live/... sin errores de CORS/Referer.
+         */
+        void deliver(String streamUrl, String finalReferer, String origin, String userAgent, String cookie) {
             if (!isEmbedStreamUrl(streamUrl) || !finished.compareAndSet(false, true)) return;
             timeoutHandler.removeCallbacksAndMessages(null);
             String lower = streamUrl.toLowerCase(Locale.ROOT);
             String type = lower.contains(".mp4") && !lower.contains(".m3u8") ? "mp4" : "m3u8";
             String referer = finalReferer == null || finalReferer.trim().isEmpty() ? embedUrl : finalReferer.trim();
+            String localUrl = registerProxyStreamUrl(streamUrl, referer, origin, userAgent, cookie, type);
+            String delivered = localUrl.isEmpty() ? streamUrl : localUrl;
             Log.d("CinenovaEmbed", "Stream real capturado (" + type + ") para " + requestId + ": " + streamUrl);
             runOnUiThread(this::destroyProbe);
             notifyEmbedJs("window.__onCinenovaEmbedResolved&&window.__onCinenovaEmbedResolved("
-                + JSONObject.quote(requestId) + "," + JSONObject.quote(streamUrl) + ","
+                + JSONObject.quote(requestId) + "," + JSONObject.quote(delivered) + ","
                 + JSONObject.quote(type) + "," + JSONObject.quote(referer) + ")");
         }
 
@@ -1132,7 +1450,8 @@ public class MainActivity extends BridgeActivity {
             EmbedStreamExtractor current = extractor;
             if (current == null || !requestId.equals(reportedId)) return;
             String referer = pageUrl == null ? "" : pageUrl.trim();
-            current.deliver(streamUrl, referer);
+            String url = streamUrl == null ? "" : streamUrl.trim();
+            current.deliver(url, referer, "", "", cookieForUrl(url));
         }
     }
 
@@ -1184,6 +1503,25 @@ public class MainActivity extends BridgeActivity {
             if (name.equalsIgnoreCase(entry.getKey())) return entry.getValue() == null ? "" : entry.getValue();
         }
         return "";
+    }
+
+    /** Cookies que el WebView tiene guardadas para una URL (embeds/CDN con sesión). */
+    private String cookieForUrl(String url) {
+        if (url == null || url.isEmpty()) return "";
+        try {
+            String stored = CookieManager.getInstance().getCookie(url);
+            return stored == null ? "" : stored;
+        } catch (Exception error) {
+            return "";
+        }
+    }
+
+    /** Envuelve un stream (directo o capturado de un embed) en el proxy local. */
+    private String registerProxyStreamUrl(String targetUrl, String referer, String origin,
+                                          String userAgent, String cookie, String streamType) {
+        LocalStreamProxy proxy = streamProxy;
+        if (proxy == null || !proxy.isRunning()) return "";
+        return proxy.registerProxyStream(targetUrl, referer, origin, userAgent, cookie, streamType);
     }
 
     private static final String VAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -2692,6 +3030,13 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void extractEmbedStream(String requestId, String embedUrl, String refererUrl) {
             MainActivity.this.startEmbedExtraction(requestId, embedUrl, refererUrl);
+        }
+
+        /** Envuelve un stream directo (hls/mp4) en el proxy local: sin CORS ni Referer en el WebView. */
+        @JavascriptInterface
+        public String createLocalStreamUrl(String targetUrl, String referer, String origin,
+                                           String userAgent, String cookie, String streamType) {
+            return MainActivity.this.registerProxyStreamUrl(targetUrl, referer, origin, userAgent, cookie, streamType);
         }
 
         @JavascriptInterface

@@ -164,8 +164,8 @@ public class MainActivity extends BridgeActivity {
         webView.setWebViewClient(new BridgeWebViewClient(bridge) {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                // true = navegación cancelada, sin abrir Intent externo (popups, intent://, market://).
-                return shouldBlockNavigation(request);
+                // Ventana principal: solo dominios propios; el resto se cancela sin Intent.
+                return shouldBlockMainNavigation(request);
             }
 
             @Override
@@ -222,7 +222,8 @@ public class MainActivity extends BridgeActivity {
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
-                return false; // Nunca se abren ventanas nuevas ni popups desde reproductores o embeds.
+                // Siempre false: ni pestañas secundarias ni Intent externos al pulsar OK/Play.
+                return false;
             }
         };
         webView.setWebChromeClient(fullscreenChromeClient);
@@ -237,6 +238,28 @@ public class MainActivity extends BridgeActivity {
             || isVideoGatewayHost(host)
             || (!configuredApiHost.isEmpty() && configuredApiHost.equals(host))
             || isMediaResource(uri);
+    }
+
+    /**
+     * Ventana principal: solo el shell y los dominios propios. Cualquier intento
+     * de un embed por redirigir el top-level a publicidad/terceros se cancela.
+     */
+    private boolean isAllowedTopLevelNavigation(Uri uri) {
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        if ("capacitor".equals(scheme)) return true;
+        if (!"http".equals(scheme) && !"https".equals(scheme)) return false;
+        if (host.isEmpty()) return false;
+        if ("localhost".equals(host) || "127.0.0.1".equals(host)) return true;
+        if ("novapelis.com".equals(host) || host.endsWith(".novapelis.com")) return true;
+        if ("vg-core.novapelis.workers.dev".equals(host)) return true;
+        return isVideoGatewayHost(host);
+    }
+
+    /** true = cancelar. La ventana principal usa la lista blanca estricta. */
+    private boolean shouldBlockMainNavigation(WebResourceRequest request) {
+        if (!request.isForMainFrame()) return shouldBlockNavigation(request);
+        return !isAllowedTopLevelNavigation(request.getUrl());
     }
 
     private void loadConfiguredApiHost() {

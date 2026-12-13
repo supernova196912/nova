@@ -32,6 +32,12 @@ const RENEW_OFFLINE_MESSAGE = "Conéctate a internet unos segundos para ver 1 an
 let offlineDownloads = [];
 let releaseGateBusy = false;
 let downloadTicker = 0;
+// Ningún embed puede abrir pestañas ni robar el foco de la ventana principal.
+const nativeWindowOpen = typeof window.open === "function" ? window.open.bind(window) : null;
+try {
+  Object.defineProperty(window, "open", { configurable: false, writable: false, value: () => null });
+} catch(e) { try { window.open = () => null; } catch(e2) {} }
+window.addEventListener("blur", () => { setTimeout(() => { try { window.focus(); } catch(e) {} }, 30); });
 function configurePlayerHlsBuffer(){
   const apply = Hls => {
     if (!Hls) return Hls;
@@ -401,7 +407,7 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
       <div class="release-stage"><video id="gateVideo" autoplay playsinline title="Abrir enlace del patrocinador" style="cursor:pointer"></video>
         <div class="release-info"><span id="gateStepLabel">Anuncio 1 de ${totalSteps}</span><span id="gateCountdown">${seconds}s</span></div>
       </div>
-      <a id="gateClick" class="btn ghost" href="#" target="_blank" rel="noopener noreferrer" hidden>Visitar anunciante</a>
+      <a id="gateClick" class="btn ghost" href="#" rel="noopener noreferrer" hidden>Visitar anunciante</a>
       <button id="gateSkip" class="btn primary" type="button" disabled>Saltar anuncio en ${seconds}s</button>
     </section>`, "release-gate-modal", true);
     const label = $("#gateStepLabel"), counter = $("#gateCountdown"), skip = $("#gateSkip"), video = $("#gateVideo"), clickLink = $("#gateClick");
@@ -418,10 +424,11 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
       gateFirePixels(activeClip.clickTrackingUrls, firedClicks);
       const destination = gateSafeUrl(activeClip.clickUrl);
       if (!destination) return;
+      // Solo el enlace de patrocinador propio puede abrir pestaña; nunca se
+      // navega la ventana principal fuera de novapelis.com.
       try {
-        const opened = window.open(destination, "_blank", "noopener,noreferrer");
-        if (!opened) location.href = destination;
-      } catch(e) { try { location.href = destination; } catch(e2) {} }
+        if (nativeWindowOpen) nativeWindowOpen(destination, "_blank", "noopener,noreferrer");
+      } catch(e) {}
     };
     video.addEventListener("click", openClip);
     clickLink.addEventListener("click", event => { event.preventDefault(); openClip(); });
@@ -1657,8 +1664,10 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     frame.title = "Reproductor de video"; frame.tabIndex = 0; frame.width = "100%"; frame.height = "100%"; frame.setAttribute("frameborder", "0"); frame.allowFullscreen = true;
     frame.allow = "autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback"; frame.referrerPolicy = "origin";
     frame.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
+    try { frame.focus({preventScroll:true}); } catch(e) {}
     const loader = createPlayerLoader(src, player);
     frame.addEventListener("load", () => {
+      try { frame.focus({preventScroll:true}); } catch(e) {}
       schedulePlayerLoaderRemoval(loader);
       sendPlayerContext(frame);
       if (document.activeElement?.closest?.(".player-server-ui")) {
@@ -1684,9 +1693,10 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
       const loader = createPlayerLoader(); player.append(loader);
       frame.addEventListener("load", () => { sendPlayerContext(frame); schedulePlayerLoaderRemoval(loader); focusPlayerFrame(frame, true); }, {once:true});
     } else {
-      frame.addEventListener("load", () => sendPlayerContext(frame), {once:true});
+      frame.addEventListener("load", () => { sendPlayerContext(frame); try { frame.focus({preventScroll:true}); } catch(e) {} }, {once:true});
     }
     frame.src = src;
+    try { frame.focus({preventScroll:true}); } catch(e) {}
   } else {
     sendPlayerContext(frame);
   }

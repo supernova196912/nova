@@ -262,8 +262,6 @@ body.native-app .player-server-ui { top:52px; left:14px; }
   animation: player-loader-spin .9s linear infinite;
 }
 @keyframes player-loader-spin { to { transform: rotate(360deg); } }
-.player-debug-info { position:absolute; left:24px; bottom:18px; z-index:258; max-width:70vw; padding:6px 10px; border-radius:8px; background:rgba(10,10,10,.86); color:#e5e5e5; font:11px/1.4 monospace; word-break:break-all; pointer-events:none; }
-.player-debug-info[hidden] { display:none; }
 .player-frame.player-fullscreen iframe,
 .player-frame.player-fullscreen[data-gateway-player="1"] iframe {
   position: fixed;
@@ -670,3 +668,8 @@ body.native-app:not(.tv-mode) .offline-player-overlay video { width:100%; height
 body.native-app:not(.tv-mode) .offline-player-overlay .player-hud { opacity:1 !important; transform:none !important; pointer-events:auto !important; }
 body.native-app:not(.tv-mode) .downloads-page { padding-bottom:88px; }
 body.native-app:not(.tv-mode) .download-card { background:#141414; }
+
+/* Logo flotante de proveedores: nunca sobre el video (móvil/TV/app). */
+img[src*="eltiopelis" i], a[href*="eltiopelis" i], [class*="watermark" i] {
+  display:none !important; visibility:hidden !important; opacity:0 !important; pointer-events:none !important;
+}

@@ -172,6 +172,10 @@ public class MainActivity extends BridgeActivity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+                // Banner flotante de proveedores: nunca se descarga (0 bytes).
+                if (uri.toString().toLowerCase(Locale.ROOT).contains("eltiopelis")) {
+                    return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+                }
                 if (shouldBlockAdRequest(uri, host)) {
                     return new WebResourceResponse(
                         "text/plain", "UTF-8", new ByteArrayInputStream(new byte[0])

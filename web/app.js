@@ -907,8 +907,9 @@ function infiniteGrid(grid, path, params, type, filter, onFirstPage, options = {
 }
 
 /* ===== PÁGINAS ===== */
-const TV_HOME_LEAD = { id:"tv-trending", title:"Lo más visto", type:"all", path:"/trending/all/day", href:"#/tendencias" };
-function tvHomeCategories(){ return [TV_HOME_LEAD, ...HOME_ROWS]; }
+function tvHomeCategories(){
+  return kidsModeEnabled ? HOME_ROWS.slice(0, 2) : [...personalRows(), ...HOME_ROWS];
+}
 function tvSetBackdrop(backdrop, poster){
   if (!isTvMode) return;
   const layers = $$(".tv-backdrop-layer");
@@ -927,10 +928,21 @@ function tvClearCinematic(){
   $("#tvFocusInfo")?.classList.remove("visible");
   tvSetBackdrop("", "");
 }
+function tvPaintFocus(title, parts, overview, visible = true){
+  const paint = (root, titleSel, metaSel, ovSel) => {
+    if (!root) return;
+    const t = root.querySelector(titleSel), m = root.querySelector(metaSel), o = root.querySelector(ovSel);
+    if (t) t.textContent = title;
+    if (m) m.innerHTML = parts.map(part => `<span>${esc(part)}</span>`).join('<span class="tv-meta-dot" aria-hidden="true">•</span>');
+    if (o) o.textContent = overview;
+    root.classList.toggle("visible", visible);
+  };
+  paint($("#tvFocusInfo"), "#tvFocusTitle", "#tvFocusMeta", "#tvFocusOverview");
+  paint($("#tvHomeStage .tv-stage-info"), ".tv-stage-title", ".tv-stage-meta", ".tv-stage-overview");
+}
 function tvUpdateFocusInfo(card){
   if (!isTvMode || !document.body.classList.contains("tv-cinematic")) return;
-  const info = $("#tvFocusInfo"); if (!info) return;
-  if (!card){ info.classList.remove("visible"); return; }
+  if (!card){ tvPaintFocus("", [], "", false); tvSetBackdrop("", ""); return; }
   const ds = card.dataset || {};
   let backdrop = ds.backdropPath || "", poster = ds.posterPath || "";
   if (card.classList.contains("tv-see-more")){
@@ -940,12 +952,9 @@ function tvUpdateFocusInfo(card){
   const title = ds.title || card.querySelector(".ctitle")?.textContent || "";
   const type = ds.mediaType === "tv" ? "SERIE" : ds.mediaType === "more" ? "CATEGORÍA" : "PELÍCULA";
   const vote = Number(ds.voteAverage) || 0;
-  const meta = [ds.year || "", type, ds.genres || "", vote > 0 ? `★ ${vote.toFixed(1)}` : ""].filter(Boolean).join(" · ");
-  const titleEl = $("#tvFocusTitle"), metaEl = $("#tvFocusMeta"), ovEl = $("#tvFocusOverview");
-  if (titleEl) titleEl.textContent = title;
-  if (metaEl) metaEl.textContent = meta;
-  if (ovEl) ovEl.textContent = ds.overview || (ds.mediaType === "more" ? "Abrí la lista completa de esta categoría." : "Sinopsis no disponible.");
-  info.classList.add("visible");
+  const parts = [ds.year || "", type, ds.genres || "", vote > 0 ? `★ ${vote.toFixed(1)}` : ""].filter(Boolean);
+  const overview = ds.overview || (ds.mediaType === "more" ? "Abrí la lista completa de esta categoría." : "Sinopsis no disponible.");
+  tvPaintFocus(title, parts, overview, true);
   tvSetBackdrop(backdrop, poster);
 }
 document.addEventListener("focusin", e => {
@@ -966,7 +975,7 @@ function tvSeeMoreCard(row, last){
   return `<a class="card tv-see-more" href="${esc(row.href || "#/")}" data-media-type="more" data-title="+ VER MÁS" data-overview="${esc("Abrí la lista completa de " + row.title + ".")}" data-backdrop-path="${esc(backdrop)}" data-poster-path="${esc(poster)}" data-year="" data-genres="${esc(row.title)}" data-vote-average="0"><span class="poster tv-see-more-poster"><span aria-hidden="true">+</span></span><span class="mc-body"><span class="ctitle">+ VER MÁS</span><span class="cmeta">${esc(row.title)}</span></span></a>`;
 }
 function drawTvCategory(row, items, scroller, focusFirst){
-  const cards = items.map((it, index) => card(it, row.type === "all" ? (it.media_type || "movie") : row.type, {
+  const cards = items.map((it, index) => card(it, it.media_type || it.type || (row.type === "all" ? "movie" : row.type), {
     rank: row.ranking ? index + 1 : 0,
     episode: row.episodeFromItem ? rowEpisode(it) : null
   })).join("");
@@ -993,12 +1002,17 @@ async function renderTvCategory(index, focusFirst = true){
   const cacheKey = `${row.id}:${kidsModeEnabled ? "kids" : "all"}:${REGION}`;
   const cached = tvRowCache.get(cacheKey);
   if (cached){ drawTvCategory(row, cached, scroller, focusFirst); return; }
+  if (row.id === "mi-lista" || row.id === "seguir-viendo"){
+    let source = row.id === "mi-lista" ? favs() : continueItems();
+    if (kidsModeEnabled) source = source.filter(x => isChildCatalogItem(x, x.type));
+    const items = source.slice(0, 18);
+    tvRowCache.set(cacheKey, items);
+    drawTvCategory(row, items, scroller, focusFirst);
+    return;
+  }
   const token = ++tvHomeRequest;
   scroller.innerHTML = skel(8);
-  $("#tvFocusTitle").textContent = row.title.toUpperCase();
-  $("#tvFocusMeta").textContent = "CATEGORÍA";
-  $("#tvFocusOverview").textContent = "Cargando títulos…";
-  $("#tvFocusInfo").classList.add("visible");
+  tvPaintFocus(row.title.toUpperCase(), ["CATEGORÍA"], "Cargando títulos…", true);
   tvSetBackdrop("", "");
   try{
     const d = await api(row.path, row.p ? row.p() : {});
@@ -1058,8 +1072,15 @@ function tvHome(){
   const rows = tvHomeCategories();
   const index = Math.max(0, Math.min(rows.length - 1, tvCategoryIndex));
   app.innerHTML = `<section class="tv-home" id="tvHomeStage">
-    <div class="tv-category-head"><span class="tv-category-bar" aria-hidden="true"></span><h2 id="tvCategoryTitle"></h2><span id="tvCategoryCount" class="tv-category-count"></span></div>
-    <div class="tv-category-strip"><div class="scroller" id="tvCategoryRow"></div></div>
+    <div class="tv-stage-info visible">
+      <h1 class="tv-stage-title"></h1>
+      <div class="tv-stage-meta"></div>
+      <p class="tv-stage-overview"></p>
+    </div>
+    <div class="tv-stage-bottom">
+      <div class="tv-category-head"><span class="tv-category-bar" aria-hidden="true"></span><h2 id="tvCategoryTitle"></h2><span id="tvCategoryCount" class="tv-category-count"></span></div>
+      <div class="tv-category-strip"><div class="scroller" id="tvCategoryRow"></div></div>
+    </div>
   </section>`;
   return renderTvCategory(index, true);
 }
@@ -2615,6 +2636,13 @@ document.addEventListener("fullscreenchange", () => {
 });
 $("#mclose").onclick = closeModal;
 $("#modal").onclick = e => { if (e.target.id === "modal") closeModal(); };
+const tvSidebarNode = $("#tvSidebar");
+if (tvSidebarNode){
+  tvSidebarNode.addEventListener("focusin", () => document.body.classList.add("tv-sidebar-open"));
+  tvSidebarNode.addEventListener("focusout", e => {
+    if (!tvSidebarNode.contains(e.relatedTarget)) document.body.classList.remove("tv-sidebar-open");
+  });
+}
 function focusTvSidebar(){
   const sidebar = $("#tvSidebar");
   if (!sidebar) return false;

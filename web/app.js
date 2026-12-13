@@ -256,7 +256,9 @@ function downloadErrorText(reason){
     source_unavailable:"No se pudo reanudar",
     insufficient_storage:"Espacio insuficiente",
     invalid_metadata:"Datos inválidos",
-    duplicate:"Ya existe esta descarga"
+    duplicate:"Ya existe esta descarga",
+    invalid_state:"La descarga no se puede reintentar ahora",
+    not_found:"No se encontró la descarga"
   };
   return known[text] || (text ? text.slice(0, 80) : "Falló la descarga");
 }
@@ -515,10 +517,11 @@ async function renewExpiredItem(item){
 }
 async function retryDownload(item){
   if (!canUseOfflineDownloads()) return;
-  // Reanuda sin compuerta: reutiliza los segmentos .cnv existentes y no dispara pre-roll otra vez.
-  const resumed = vaultResult(vaultCall("resumeDownload", item.itemId));
-  if (resumed.ok){ toast("Descarga reanudada"); refreshDownloads(); return; }
-  toast(downloadErrorText(resumed.reason) || "No se pudo reanudar la descarga");
+  // Java decide si conviene reanudar (source.json vigente) o pedir un enlace
+  // fresco a /v1/sources: con HTTP 403/410 borra la fuente bloqueada.
+  const retried = vaultResult(vaultCall("retryDownload", item.itemId));
+  if (retried.ok){ toast("Reintentando descarga"); refreshDownloads(); return; }
+  toast(downloadErrorText(retried.reason) || "No se pudo reintentar la descarga");
   refreshDownloads();
 }
 function playOfflineDownload(item){
@@ -531,7 +534,7 @@ function playOfflineDownload(item){
   player.dataset.title = String(item.title || "");
   const video = document.createElement("video");
   video.controls = true; video.autoplay = true; video.playsInline = true; video.tabIndex = 0;
-  video.setAttribute("playsinline", ""); video.preload = "auto"; video.src = String(url);
+  video.setAttribute("playsinline", ""); video.preload = "auto";
   const hud = document.createElement("div"); hud.className = "player-hud visible";
   const exit = document.createElement("button");
   exit.type = "button"; exit.className = "player-exit-btn"; exit.textContent = "← Salir";
@@ -540,6 +543,29 @@ function playOfflineDownload(item){
   hud.append(exit); player.append(video, hud); document.body.append(player);
   document.body.classList.add("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(true);
+  // Offline puro: el servidor loopback (127.0.0.1) sirve los .cnv descifrados;
+  // HLS va por Hls.js local, MP4 directo en <video>. Sin red ni Referer externos.
+  if (String(item.streamType || "").toLowerCase() === "m3u8" && window.Hls && window.Hls.isSupported()){
+    const hls = new window.Hls({
+      capLevelToPlayerSize: true,
+      maxBufferLength: 180,
+      backBufferLength: 30,
+      manifestLoadingTimeOut: 15000,
+      manifestLoadingMaxRetry: 2,
+      fragLoadingMaxRetry: 4
+    });
+    player._hls = hls;
+    hls.on(window.Hls.Events.MANIFEST_PARSED, () => { try { video.play().catch(() => {}); } catch(e){} });
+    hls.on(window.Hls.Events.ERROR, (event, data) => {
+      if (!data?.fatal) return;
+      destroyPlayerHls(player);
+      toast("No se pudo reproducir la descarga.");
+    });
+    hls.loadSource(url);
+    hls.attachMedia(video);
+  } else {
+    video.src = String(url);
+  }
   try { video.play?.().catch?.(() => {}); } catch(e) {}
   requestAnimationFrame(() => video.focus({preventScroll:true}));
 }
@@ -1933,6 +1959,22 @@ function buildTvPlayerOverlay(title){
   return { overlay, video, spinner, topBar, menu, bottomBar };
 }
 
+/** Fuerza al compositor de Android WebView a recalcular el encuadre exacto del
+ *  video, evitando que quede desplazado/recortado al iniciar o al cambiar de
+ *  resolución del stream (bug del cuarto de pantalla). */
+function syncTvVideoViewport(video){
+  if (!tvPlayer || tvPlayer.video !== video) return;
+  try {
+    video.style.width = "100vw";
+    video.style.height = "100vh";
+    requestAnimationFrame(() => {
+      if (!tvPlayer || tvPlayer.video !== video) return;
+      video.style.width = "100%";
+      video.style.height = "100%";
+    });
+  } catch(e){}
+}
+
 function tvDestroyHlsOf(state){
   if (!state) return;
   const hls = state.hls;
@@ -2243,6 +2285,7 @@ function tvStartVideo(url, kind){
   // HLS siempre con Hls.js y búfer amplio; el proxy local evita CORS/Referer.
   // Tolerancia alta de reintentos/timeouts para saltos largos fuera del búfer.
   const hls = new window.Hls({
+    capLevelToPlayerSize: true,
     maxBufferLength: 180,
     maxMaxBufferLength: 300,
     maxBufferSize: 120000000,
@@ -2260,7 +2303,12 @@ function tvStartVideo(url, kind){
   state.hls = hls;
   hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
     if (!tvPlayer || tvPlayer.hls !== hls) return;
+    syncTvVideoViewport(video);
     try { video.play().catch(() => {}); } catch(e){}
+  });
+  hls.on(window.Hls.Events.LEVEL_SWITCHED, () => {
+    if (!tvPlayer || tvPlayer.hls !== hls) return;
+    syncTvVideoViewport(video);
   });
   hls.on(window.Hls.Events.ERROR, (event, data) => {
     const state = tvPlayer;
@@ -2351,8 +2399,14 @@ function wireTvPlayerUi(parts){
   });
   video.addEventListener("loadedmetadata", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
+    syncTvVideoViewport(video);
     tvRefreshCcButton();
     tvUpdateTime();
+  });
+  // El evento "resize" del video salta cuando cambia la resolución del stream.
+  video.addEventListener("resize", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    syncTvVideoViewport(video);
   });
   video.addEventListener("timeupdate", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
   video.addEventListener("durationchange", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
@@ -2380,6 +2434,7 @@ function wireTvPlayerUi(parts){
   video.addEventListener("canplay", dismissSeekSpinner);
   video.addEventListener("playing", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
+    syncTvVideoViewport(video);
     dismissSeekSpinner();
     tvUpdateTime();
     tvShowBottomBar(3000);
@@ -2411,7 +2466,9 @@ async function openTvPlayerOverlay(opts){
   $$(".player-frame.player-fullscreen").forEach(player => player.classList.remove("player-fullscreen"));
   document.body.classList.remove("gateway-player-active");
   const parts = buildTvPlayerOverlay(opts.title);
-  document.body.append(parts.overlay);
+  // Montado directo en <html>: ningún transform/zoom/filter/overflow del body o #app
+  // en modo TV puede desplazar el origen de position:fixed del overlay.
+  (document.documentElement || document.body).append(parts.overlay);
   window.cinenovaTvPlayerActive = true;
   window.CinenovaTvRemote?.setPlayerFullscreen(true);
   tvPlayer = {

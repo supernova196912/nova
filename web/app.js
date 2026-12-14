@@ -1951,8 +1951,8 @@ function buildTvPlayerOverlay(title){
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "Servidores disponibles");
   menu.hidden = true;
-  // Celular: franja superior invisible sobre el iframe del embed; un toque
-  // alterna la barra propia (Servidor/Idioma/← Salir).
+  // Franja superior residual del viejo modo embed (sin iframes ya): queda
+  // oculta por CSS; si se mostrase, un toque alterna la barra propia.
   const edgeTop = document.createElement("div");
   edgeTop.id = "tvPlayerEdgeTop";
   edgeTop.setAttribute("aria-hidden", "true");
@@ -2480,8 +2480,8 @@ function tvStartVideo(url, kind, opts = {}){
   hls.attachMedia(video);
 }
 
-/* ===== Embeds a pantalla completa (igual que la Web): iframe propio ===== */
-/** Retira el iframe del embed y devuelve la pantalla al <video>. */
+/* ===== Limpieza defensiva de embeds: el reproductor nativo nunca monta iframes ===== */
+/** Retira cualquier iframe de embed residual y devuelve la pantalla al <video>. */
 function tvRemoveEmbedFrame(state){
   if (!state) return;
   clearTimeout(state.embedTimer);
@@ -2494,58 +2494,6 @@ function tvRemoveEmbedFrame(state){
   }
   state.overlay.classList.remove("tv-player-embed");
 }
-/** Monta el embed a pantalla completa (SOLO celular táctil; en TV nunca se
- *  usa: tvPlayCandidate extrae el stream y reproduce en #tvPlayerVideo).
- *  Igual que la Web: <iframe> visible, sin sandbox y con autoplay. */
-function tvShowEmbedFrame(embedUrl){
-  const state = tvPlayer;
-  if (!state) return;
-  tvDestroyHlsOf(state);
-  tvCancelPendingSeek(state);
-  const video = state.video;
-  try { video.pause(); } catch(e){}
-  state.embed = { url: String(embedUrl || "") };
-  state.direct = null;
-  state.proxied = false;
-  state.overlay.classList.add("tv-player-embed");
-  let frame = state.embedFrame;
-  if (!frame || !frame.isConnected){
-    frame = document.createElement("iframe");
-    frame.id = "tvPlayerEmbedFrame";
-    frame.title = "Reproductor de video";
-    frame.tabIndex = 0;
-    frame.setAttribute("frameborder", "0");
-    frame.setAttribute("allow", "autoplay; fullscreen; encrypted-media; picture-in-picture");
-    frame.setAttribute("referrerpolicy", "origin");
-    frame.allowFullscreen = true;
-    frame.addEventListener("load", () => {
-      const live = tvPlayer;
-      if (!live || live.embedFrame !== frame) return;
-      clearTimeout(live.embedTimer);
-      live.embedTimer = 0;
-      // La imagen de carga se retira en cuanto el embed está montado: nunca
-      // tapa el reproductor embebido (spinner y backdrop fuera).
-      tvHideSpinner();
-      tvDismissBackdrop();
-      // TV: el foco queda en el embed; el D-Pad sigue llegando por CinenovaTvRemote.
-      if (!live.touch){ try { frame.focus({preventScroll:true}); } catch(e){} tvArmTopBar(); }
-    });
-    state.embedFrame = frame;
-    state.overlay.append(frame);
-  }
-  tvSetSpinner("Cargando película…");
-  frame.src = state.embed.url;
-  // Respaldo del evento load: a los 1.2 s spinner y backdrop se retiran igual,
-  // para que la capa propia nunca tape el iframe del servidor.
-  clearTimeout(state.embedTimer);
-  state.embedTimer = setTimeout(() => {
-    const live = tvPlayer;
-    if (!live || live.embedFrame !== frame) return;
-    tvHideSpinner();
-    tvDismissBackdrop();
-  }, 1200);
-}
-
 function tvPlayCandidate(index, statusText){
   const state = tvPlayer;
   if (!state) return;
@@ -2568,18 +2516,19 @@ function tvPlayCandidate(index, statusText){
     });
     return;
   }
-  // Embed (Vimeos/VidHide/StreamWish/Filemoon/2embed).
+  // Embed (Vimeos/VideoApp/VidHide/StreamWish/Filemoon/2embed).
   const embedUrl = directEmbedUrlOf(candidate);
   if (!embedUrl){ tvNextCandidate(); return; }
-  // TV (isNativeApp() && isTvMode): NUNCA un <iframe> — el embed roba el foco
-  // del D-Pad y bloquea la reproducción con el control remoto. Se extrae el
-  // stream real en segundo plano (CinenovaVault.extractEmbedStream) y llega ya
-  // envuelto en LocalStreamProxy (http://127.0.0.1:...) para reproducirlo en
-  // #tvPlayerVideo con Hls.js; si la extracción falla, salta al siguiente
-  // servidor automáticamente (__onCinenovaEmbedFailed → tvNextCandidate).
-  if (isTvMode){ tvStartEmbedExtraction(candidate, embedUrl); return; }
-  // Celular táctil: iframe a pantalla completa, exactamente igual que la Web.
-  tvShowEmbedFrame(embedUrl);
+  // App nativa (isNativeApp(), TV y celular): NUNCA un <iframe> — el embed
+  // roba el foco del D-Pad en TV y en celular abre reproductores externos.
+  // Se extrae el stream real en segundo plano (CinenovaVault.extractEmbedStream)
+  // y llega ya envuelto en LocalStreamProxy (http://127.0.0.1:...) para
+  // reproducirlo en #tvPlayerVideo con Hls.js; si la extracción falla, salta al
+  // siguiente servidor automáticamente (__onCinenovaEmbedFailed → tvNextCandidate).
+  if (isNativeApp()){ tvStartEmbedExtraction(candidate, embedUrl); return; }
+  // Vía no nativa (inalcanzable: este reproductor solo se abre en la app):
+  // sin iframes jamás — se salta al siguiente servidor.
+  tvNextCandidate();
 }
 
 /** TV: extracción silenciosa del embed con el extractor nativo de Java. El
@@ -2778,7 +2727,7 @@ async function openTvPlayerOverlay(opts){
     firstPlay: true,
     mount: 0,
     touch: touchMode,
-    // Embed a pantalla completa (iframe propio) y respaldo del proxy local.
+    // Limpieza defensiva de embeds (ya sin iframes) y respaldo del proxy local.
     embed: null,
     embedFrame: null,
     embedTimer: 0,

@@ -1335,6 +1335,9 @@ public class MainActivity extends BridgeActivity {
                 return;
             }
             HttpURLConnection link = null;
+            // true cuando el cuerpo se leyó hasta EOF: la conexión TLS del CDN
+            // vuelve al pool Keep-Alive del sistema, sin handshake nuevo por .ts.
+            boolean keepAlive = false;
             try {
                 // Redirecciones manuales: HttpURLConnection no cruza de https a http.
                 URL current = new URL(target);
@@ -1377,12 +1380,14 @@ public class MainActivity extends BridgeActivity {
                         && !lowerTarget.contains(".mp4"));
                 if (maybeManifest && !head) {
                     java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                    boolean complete = true;
                     try (InputStream input = link.getInputStream()) {
-                        byte[] chunk = new byte[16384];
+                        // Búfer de 32 KB: menos vueltas de lectura por manifiesto.
+                        byte[] chunk = new byte[32768];
                         int read;
                         while ((read = input.read(chunk)) != -1) {
                             buffer.write(chunk, 0, read);
-                            if (buffer.size() > 8 * 1024 * 1024) break;
+                            if (buffer.size() > 8 * 1024 * 1024) { complete = false; break; }
                         }
                     }
                     byte[] bytes = buffer.toByteArray();
@@ -1390,9 +1395,12 @@ public class MainActivity extends BridgeActivity {
                     if (text.trim().startsWith("#EXTM3U")) {
                         String base = link.getURL() == null ? target : link.getURL().toString();
                         byte[] body = rewriteManifest(text, base, sessionId).getBytes(StandardCharsets.UTF_8);
+                        // Cuerpo del CDN leído hasta EOF: conexión reutilizable.
+                        if (complete) keepAlive = true;
                         respond(socket, 200, "application/vnd.apple.mpegurl", body, null);
                         return;
                     }
+                    if (complete) keepAlive = true;
                     respond(socket, status, type.isEmpty() ? "application/octet-stream" : type, bytes, contentRange);
                     return;
                 }
@@ -1403,7 +1411,8 @@ public class MainActivity extends BridgeActivity {
                 }
                 BufferedOutputStream out = new BufferedOutputStream(socket.getOutputStream());
                 try (InputStream input = link.getInputStream()) {
-                    byte[] chunk = new byte[8192];
+                    // Búfer de 32 KB: relay del segmento con menos llamadas al stack.
+                    byte[] chunk = new byte[32768];
                     int read;
                     while ((read = input.read(chunk)) != -1) out.write(chunk, 0, read);
                 } catch (IOException clientAborted) {
@@ -1412,8 +1421,13 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
                 out.flush();
+                // Segmento relayado completo: la conexión TLS del CDN vuelve al
+                // pool Keep-Alive, sin handshake nuevo en el próximo .ts.
+                keepAlive = true;
             } finally {
-                if (link != null) link.disconnect();
+                // Keep-Alive: sin disconnect() cuando el cuerpo se leyó hasta EOF
+                // y se cerró; errores y abortes cortan la conexión.
+                if (link != null && !keepAlive) link.disconnect();
             }
         }
 
@@ -3056,6 +3070,10 @@ public class MainActivity extends BridgeActivity {
         private long lastProgressEmit;
 
         CinenovaVault() {
+            // Keep-Alive del stack HTTP: las descargas reutilizan la conexión
+            // TLS con el CDN entre segmentos, sin handshake nuevo por cada .ts.
+            System.setProperty("http.keepAlive", "true");
+            System.setProperty("http.maxConnections", "8");
             PowerManager manager = (PowerManager) getSystemService(Context.POWER_SERVICE);
             wakeLock = manager == null ? null
                 : manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cinenova:vault");
@@ -4419,7 +4437,7 @@ public class MainActivity extends BridgeActivity {
                 if (!cookie.isEmpty()) link.setRequestProperty("Cookie", cookie);
                 if (range != null && !range.isEmpty()) link.setRequestProperty("Range", range);
                 // La conexión solo se registra en el campo compartido desde los
-                // caminos de un hilo (mp4/manifiesto); los 4 hilos de segmentos
+                // caminos de un hilo (mp4/manifiesto); los hilos de segmentos
                 // usan activeLinks para no pisarse entre sí.
                 int code = link.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
@@ -4712,7 +4730,7 @@ public class MainActivity extends BridgeActivity {
             String[] lines = playlist.split("\\r?\\n");
             // Plan de descarga en una sola pasada: llave/mapa se piden al vuelo
             // (son diminutos) y los segmentos se clasifican entre los ya guardados
-            // en disco (no se vuelven a pedir) y los pendientes (1 hilo secuencial).
+            // en disco (no se vuelven a pedir) y los pendientes (hilos adaptativos).
             List<String> localLines = new ArrayList<>();
             List<String[]> pending = new ArrayList<>();
             int index = 0;
@@ -4761,12 +4779,12 @@ public class MainActivity extends BridgeActivity {
             // Reconteo monótono: bytes reales en disco, total estimado por
             // segmentos completados y porcentaje que nunca retrocede.
             updateMonotonicProgress(existingBytes, 0L, doneSegments, totalSegments);
-            // Descarga secuencial de los pendientes: 1 hilo con pausa anti-leech
-            // de 350 ms, .tmp + rename atómico; devuelve los segmentos finales
-            // que hubo que omitir por estar vacíos en origen.
+            // Descarga con concurrencia adaptativa (4 hilos sin pausa para
+            // vidara/fastream; 2 hilos y 80 ms para el resto), .tmp + rename
+            // atómico; devuelve los segmentos finales que hubo que omitir.
             int skippedTail = 0;
             if (!pending.isEmpty() && !cancelled) {
-                skippedTail = downloadSegmentsSequential(directory, pending,
+                skippedTail = downloadSegments(directory, pending,
                     existingBytes, doneSegments, totalSegments);
             }
             if (cancelled) return;
@@ -4793,99 +4811,154 @@ public class MainActivity extends BridgeActivity {
             record.totalBytes = record.bytesDownloaded;
         }
 
+        /** Proveedor rápido sin anti-leech: vidara/fastream o stream directo
+         *  servido por el propio gateway; el resto (vidhide/streamwish/filelions/
+         *  voe/vimeos/videoapp o desconocido) limita la velocidad por segmento. */
+        private boolean isFastDownloadProvider() {
+            String provider = (info.provider == null ? "" : info.provider).trim().toLowerCase(Locale.ROOT);
+            if (provider.contains("vidara") || provider.contains("fastream")) return true;
+            String host = hostOf(info.url == null ? "" : info.url);
+            return host.contains("vidara") || host.contains("fastream") || isVideoGatewayHost(host);
+        }
+
         /**
-         * Descarga secuencial de segmentos (un solo hilo): pausa controlada de
-         * 350 ms entre segmentos para simular tráfico normal de reproducción y
-         * no disparar el bloqueo anti-leech (0 bytes) de CDNs como VidHide. Un
+         * Descarga de segmentos con concurrencia adaptativa: proveedor rápido
+         * sin anti-leech (vidara/fastream o directo del gateway) → 4 hilos sin
+         * pausa; proveedor con límite de velocidad (vidhide/streamwish/filelions/
+         * voe/vimeos/videoapp o desconocido) → 2 hilos con pausa ligera de 80 ms
+         * tras cada segmento (antes 1 hilo con 350 ms). Protecciones intactas: un
          * segmento vacío (<188 B o HTML) se reintenta hasta 3 veces esperando
          * 4000 ms; si el CDN sigue cortando (límite temporal) se esperan 8000 ms
          * y se lanza la renovación del enlace del mismo proveedor conservando
-         * los .ts.cnv ya guardados en disco. Si ya hay >=97% de segmentos y solo
-         * vacían los últimos 1-2 finales, se omiten y la descarga se cierra como
-         * lista (100%). Devuelve cuántos segmentos finales se omitieron.
+         * los .ts.cnv ya guardados en disco; con >=2 fallos 401/403/410 también
+         * se renueva; y con >=97% de segmentos completados los últimos 1-2
+         * vacíos en origen se omiten y la descarga se cierra como lista (100%).
          */
-        private int downloadSegmentsSequential(File directory, List<String[]> pending,
-                                               long existingBytes, int existingCount, int totalSegments)
+        private int downloadSegments(File directory, List<String[]> pending,
+                                     long existingBytes, int existingCount, int totalSegments)
                 throws IOException {
-            long newBytes = 0;
-            int completed = existingCount;
-            long last = System.currentTimeMillis();
-            int skippedTail = 0;
+            // Proveedor rápido sin anti-leech: 4 hilos sin pausa; con límite de
+            // velocidad: 2 hilos y pausa ligera de 80 ms tras cada segmento.
+            boolean fast = isFastDownloadProvider();
+            int threads = fast ? 4 : 2;
+            long pause = fast ? 0L : 80L;
+            Log.d("CinenovaVault", "Segmentos de " + record.itemId + " (" + info.provider
+                + "): " + threads + " hilos, pausa " + pause + " ms");
+            ExecutorService pool = Executors.newFixedThreadPool(threads);
+            AtomicLong newBytes = new AtomicLong(0);
+            AtomicInteger completed = new AtomicInteger(existingCount);
+            AtomicInteger skippedTail = new AtomicInteger(0);
+            AtomicBoolean linkExpired = new AtomicBoolean(false);
+            // Motivo de la renovación (token vencido o anti-leech de 0 bytes).
+            AtomicReference<String> renewReason = new AtomicReference<>(null);
             // Segmentos distintos que devolvieron 401/403/410: con >=2 se renueva
             // el token; un fallo aislado no cuenta (no fue un token vencido).
-            Set<String> expiredSegments = new HashSet<>();
-            for (int position = 0; position < pending.size(); position += 1) {
-                if (cancelled) return skippedTail;
-                // Pausa anti-leech entre segmentos: tráfico de reproducción normal.
-                if (position > 0 && !waitRetry(350L)) throw new IOException("Descarga cancelada");
-                String[] segment = pending.get(position);
-                final String name = segment[0];
-                final String url = segment[1];
-                byte[] bytes = null;
-                boolean valid = false;
-                boolean isolatedExpired = false;
-                // Segmento vacío (0 B, <188 B) o HTML: el CDN cortó la descarga;
-                // se reintenta ese segmento hasta 3 veces esperando 4000 ms.
-                for (int attempt = 0; attempt < 4 && !valid && !isolatedExpired; attempt += 1) {
-                    if (cancelled) return skippedTail;
-                    if (attempt > 0 && !waitRetry(4000L)) throw new IOException("Descarga cancelada");
-                    try {
-                        bytes = fetchSegment(url);
-                    } catch (LinkExpiredException error) {
-                        // Token vencido: solo renueva si fallan >=2 segmentos distintos.
-                        if (!expiredSegments.contains(name)) expiredSegments.add(name);
-                        if (expiredSegments.size() >= 2) throw error;
-                        isolatedExpired = true;
-                        break;
-                    }
-                    valid = bytes.length >= 188 && bytes[0] != '<';
-                    if (!valid) {
-                        Log.d("CinenovaVault", "Segmento vacío o con HTML (" + bytes.length
-                            + " B, intento " + (attempt + 1) + "/4): " + url);
-                    }
+            final List<String> expiredSegments = new CopyOnWriteArrayList<>();
+            AtomicReference<IOException> batchFailure = new AtomicReference<>(null);
+            try {
+                for (String[] segment : pending) {
+                    final String name = segment[0];
+                    final String url = segment[1];
+                    pool.execute(() -> {
+                        if (cancelled || linkExpired.get() || batchFailure.get() != null) return;
+                        try {
+                            byte[] bytes = null;
+                            boolean valid = false;
+                            boolean isolatedExpired = false;
+                            // Segmento vacío (0 B, <188 B) o HTML: el CDN cortó la
+                            // descarga; se reintenta hasta 3 veces esperando 4000 ms.
+                            for (int attempt = 0; attempt < 4 && !valid && !isolatedExpired; attempt += 1) {
+                                if (cancelled || linkExpired.get()) return;
+                                if (attempt > 0 && !waitRetry(4000L)) throw new IOException("Descarga cancelada");
+                                try {
+                                    bytes = fetchSegment(url);
+                                } catch (LinkExpiredException error) {
+                                    // Token vencido: solo renueva si fallan >=2 distintos.
+                                    if (!expiredSegments.contains(name)) expiredSegments.add(name);
+                                    if (expiredSegments.size() >= 2) {
+                                        renewReason.compareAndSet(null, "HTTP 403 (token vencido)");
+                                        linkExpired.set(true);
+                                    }
+                                    isolatedExpired = true;
+                                    break;
+                                }
+                                valid = bytes.length >= 188 && bytes[0] != '<';
+                                if (!valid) {
+                                    Log.d("CinenovaVault", "Segmento vacío o con HTML (" + bytes.length
+                                        + " B, intento " + (attempt + 1) + "/4): " + url);
+                                }
+                            }
+                            // 401/403/410 aislado: se reevalúa al final sin abortar el lote.
+                            if (isolatedExpired || linkExpired.get()) return;
+                            if (!valid) {
+                                int index = Integer.parseInt(name.substring(4, name.length() - 3));
+                                // Final de la lista con >=97% completado: los últimos
+                                // 1-2 segmentos están vacíos en origen y se omiten.
+                                if (completed.get() * 100L >= 97L * totalSegments
+                                        && index >= totalSegments - 2) {
+                                    Log.d("CinenovaVault", "Segmento final vacío en origen; se omite (" + name + ")");
+                                    skippedTail.incrementAndGet();
+                                    return;
+                                }
+                                // Límite temporal del CDN: 8000 ms y renovación automática
+                                // del enlace del mismo proveedor (los .ts.cnv no se tocan).
+                                if (!waitRetry(8000L)) throw new IOException("Descarga cancelada");
+                                renewReason.compareAndSet(null, "Segmento vacío o truncado (anti-leech)");
+                                linkExpired.set(true);
+                                return;
+                            }
+                            // .tmp + rename: sin archivos truncados al pausar o cortar.
+                            File tmp = new File(directory, name + ".cnv.tmp");
+                            owner.cipher.writeEncrypted(tmp, bytes);
+                            File target = new File(directory, name + ".cnv");
+                            if (target.exists()) target.delete();
+                            if (!tmp.renameTo(target)) throw new IOException("No se pudo finalizar " + name);
+                            newBytes.addAndGet(bytes.length);
+                            completed.incrementAndGet();
+                            // 3 segmentos válidos o 1 MB bajado: proveedor fijado (bloqueo).
+                            lockProviderIfNeeded(completed.get());
+                            // Pausa anti-leech ligera entre segmentos (solo con límite).
+                            if (pause > 0 && !waitRetry(pause)) throw new IOException("Descarga cancelada");
+                        } catch (IOException error) {
+                            if (batchFailure.compareAndSet(null, error)) {
+                                Log.d("CinenovaVault", "Segmento fallido (" + name + "): " + error.getMessage());
+                            }
+                        }
+                    });
                 }
-                // 401/403/410 aislado: se reevalúa al final sin abortar el lote.
-                if (isolatedExpired) continue;
-                if (!valid) {
-                    int index = Integer.parseInt(name.substring(4, name.length() - 3));
-                    // Final de la lista con >=97% completado: los últimos 1-2
-                    // segmentos están vacíos en origen y se omiten (100%).
-                    if (completed * 100L >= 97L * totalSegments && index >= totalSegments - 2) {
-                        Log.d("CinenovaVault", "Segmento final vacío en origen; se omite (" + name + ")");
-                        skippedTail += 1;
-                        continue;
-                    }
-                    // Límite temporal del CDN: 8000 ms y renovación automática del
-                    // enlace del mismo proveedor (los .ts.cnv no se tocan).
-                    if (!waitRetry(8000L)) throw new IOException("Descarga cancelada");
-                    throw new LinkExpiredException("Segmento vacío o truncado (anti-leech)");
+            } finally {
+                pool.shutdown();
+            }
+            // Progreso cada 500 ms desde el hilo de la descarga; contadores atómicos.
+            long last = System.currentTimeMillis();
+            while (true) {
+                try {
+                    if (pool.awaitTermination(500L, TimeUnit.MILLISECONDS)) break;
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    cancelled = true;
                 }
-                // .tmp + rename: sin archivos truncados al pausar o cortar.
-                File tmp = new File(directory, name + ".cnv.tmp");
-                owner.cipher.writeEncrypted(tmp, bytes);
-                File target = new File(directory, name + ".cnv");
-                if (target.exists()) target.delete();
-                if (!tmp.renameTo(target)) throw new IOException("No se pudo finalizar " + name);
-                newBytes += bytes.length;
-                completed += 1;
-                // 3 segmentos válidos o 1 MB bajado: proveedor fijado (bloqueo).
-                lockProviderIfNeeded(completed);
-                updateMonotonicProgress(existingBytes, newBytes, completed, totalSegments);
                 long now = System.currentTimeMillis();
-                if (now - last >= 500) {
+                updateMonotonicProgress(existingBytes, newBytes.get(), completed.get(), totalSegments);
+                if (!cancelled && now - last >= 500) {
                     owner.syncRecord(record);
                     owner.emitProgress(this, record, "downloading", "downloading");
                     last = now;
                 }
+                if (cancelled && pool.isTerminated()) break;
             }
+            if (cancelled) return skippedTail.get();
             // Contabilización final exacta antes de generar el índice local.
-            updateMonotonicProgress(existingBytes, newBytes, completed, totalSegments);
+            updateMonotonicProgress(existingBytes, newBytes.get(), completed.get(), totalSegments);
+            if (linkExpired.get()) throw new LinkExpiredException(renewReason.get());
             // Un único 401/403/410 aislado no renueva el token: el lote se reintenta
             // desde los segmentos en disco y ese segmento suelto se vuelve a pedir.
             if (!expiredSegments.isEmpty()) {
-                throw new IOException("Segmento aislado rechazado (" + expiredSegments.iterator().next() + ")");
+                throw new IOException("Segmento aislado rechazado (" + expiredSegments.get(0) + ")");
             }
-            return skippedTail;
+            IOException failure = batchFailure.get();
+            if (failure != null) throw failure;
+            return skippedTail.get();
         }
 
         /**
@@ -4906,6 +4979,9 @@ public class MainActivity extends BridgeActivity {
                 }
                 if (cancelled) throw new IOException("Descarga cancelada");
                 HttpURLConnection link = null;
+                // Keep-Alive: true solo con el cuerpo leído hasta EOF; los errores
+                // cortan la conexión para no reutilizar un socket en mal estado.
+                boolean keepAlive = false;
                 try {
                     link = openConnection(url);
                     activeLinks.add(link);
@@ -4914,7 +4990,8 @@ public class MainActivity extends BridgeActivity {
                     if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
                     try (InputStream stream = link.getInputStream()) {
                         java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
-                        byte[] buffer = new byte[16384];
+                        // Búfer de 32 KB: menos vueltas de lectura por fragmento.
+                        byte[] buffer = new byte[32768];
                         int read;
                         while (!cancelled && (read = stream.read(buffer)) != -1) output.write(buffer, 0, read);
                         if (cancelled) throw new IOException("Descarga cancelada");
@@ -4922,6 +4999,7 @@ public class MainActivity extends BridgeActivity {
                         if (expected > 0 && output.size() < expected) {
                             throw new IOException("unexpected end of stream (" + output.size() + "/" + expected + ")");
                         }
+                        keepAlive = true;
                         return output.toByteArray();
                     }
                 } catch (IOException error) {
@@ -4930,7 +5008,9 @@ public class MainActivity extends BridgeActivity {
                 } finally {
                     if (link != null) {
                         activeLinks.remove(link);
-                        try { link.disconnect(); } catch (Exception ignored) {}
+                        // 200 OK con cuerpo completo: sin disconnect() para que
+                        // Android reutilice la conexión TLS con el CDN.
+                        if (!keepAlive) try { link.disconnect(); } catch (Exception ignored) {}
                     }
                 }
             }
@@ -5209,14 +5289,17 @@ public class MainActivity extends BridgeActivity {
             InputStream stream = link.getInputStream();
             inputStream = stream;
             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[16384];
+            // Búfer de 32 KB: menos vueltas de lectura por fragmento.
+            byte[] buffer = new byte[32768];
             int read;
             while ((read = stream.read(buffer)) != -1) {
                 if (cancelled) break;
                 output.write(buffer, 0, read);
             }
             try { stream.close(); } catch (Exception ignored) {}
-            try { link.disconnect(); } catch (Exception ignored) {}
+            // Cuerpo completo hasta EOF: conexión TLS reutilizable (sin
+            // disconnect()); un cancel deja el socket inservible y se corta.
+            if (cancelled) try { link.disconnect(); } catch (Exception ignored) {}
             if (connection == link) connection = null;
             if (inputStream == stream) inputStream = null;
             if (cancelled) throw new IOException("Descarga cancelada");
@@ -5231,15 +5314,23 @@ public class MainActivity extends BridgeActivity {
             InputStream stream = link.getInputStream();
             inputStream = stream;
             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
-            byte[] buffer = new byte[16384];
+            // Búfer de 32 KB: menos vueltas de lectura por manifiesto/fragmento.
+            byte[] buffer = new byte[32768];
             int read;
             while ((read = stream.read(buffer)) != -1) {
                 if (cancelled) break;
                 output.write(buffer, 0, read);
             }
+            // Cuerpo completo hasta EOF: se cierra el stream sin disconnect()
+            // para que la conexión TLS vuelva al pool Keep-Alive del sistema.
+            try { stream.close(); } catch (Exception ignored) {}
+            if (cancelled) try { link.disconnect(); } catch (Exception ignored) {}
+            if (connection == link) connection = null;
+            if (inputStream == stream) inputStream = null;
             if (cancelled) throw new IOException("Descarga cancelada");
             long expected = link.getContentLengthLong();
             if (expected > 0 && output.size() < expected) {
+                try { link.disconnect(); } catch (Exception ignored) {}
                 throw new IOException("unexpected end of stream (" + output.size() + "/" + expected + ")");
             }
             return output.toByteArray();
@@ -5261,7 +5352,7 @@ public class MainActivity extends BridgeActivity {
         private void closeInput() {
             try { if (inputStream != null) inputStream.close(); } catch (Exception ignored) {}
             try { if (connection != null) connection.disconnect(); } catch (Exception ignored) {}
-            // Los 4 hilos de segmentos se detienen al instante al pausar/cancelar.
+            // Los hilos de segmentos se detienen al instante al pausar/cancelar.
             for (HttpURLConnection link : activeLinks) {
                 try { link.disconnect(); } catch (Exception ignored) {}
             }

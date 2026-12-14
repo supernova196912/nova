@@ -1975,6 +1975,9 @@ function buildTvPlayerOverlay(title){
   bottomBar.innerHTML = `
     <input type="range" id="tvPlSeek" min="0" max="1000" step="1" value="0" aria-label="Progreso">
     <div class="tv-pl-bottom-row">
+      <button type="button" id="tvPlBack" class="tv-pl-touch-btn" aria-label="Retroceder 10 segundos">-10s</button>
+      <button type="button" id="tvPlPlay" class="tv-pl-touch-btn" aria-label="Pausar">❚❚</button>
+      <button type="button" id="tvPlFwd" class="tv-pl-touch-btn" aria-label="Avanzar 10 segundos">+10s</button>
       <span id="tvPlState">▶</span>
       <span id="tvPlTime">00:00 / 00:00</span>
       <button type="button" id="tvPlCc" aria-label="Subtítulos" hidden>CC</button>
@@ -2041,6 +2044,12 @@ function tvUpdateTime(){
   if (seek && finite && !state.seeking) seek.value = String(Math.round((shown / duration) * 1000));
   const playState = $("#tvPlState");
   if (playState) playState.textContent = video.paused ? "❚❚" : "▶";
+  // Botón táctil ▶/❚❚ (solo visible en celular): muestra la acción al tocarlo.
+  const playBtn = $("#tvPlPlay");
+  if (playBtn){
+    playBtn.textContent = video.paused ? "▶" : "❚❚";
+    playBtn.setAttribute("aria-label", video.paused ? "Reproducir" : "Pausar");
+  }
 }
 
 function tvShowTopBar(focus){
@@ -2090,6 +2099,33 @@ function tvShowBottomBar(ms){
     if (live.video.paused && !live.video.ended) return;
     live.bottomBar.classList.remove("visible");
   }, ms || 3000);
+}
+
+/** Celular: alterna ambas barras con un toque en el video o el fondo del overlay.
+ *  Auto-ocultamiento a los 4000 ms mientras reproduce y sin menús abiertos. */
+function tvToggleTouchBars(){
+  const state = tvPlayer;
+  if (!state || !state.touch || state.menuOpen) return;
+  const visible = state.topBar.classList.contains("visible")
+    || state.bottomBar.classList.contains("visible");
+  if (visible){
+    tvHideTopBar();
+    state.bottomBar.classList.remove("visible");
+    clearTimeout(state.bottomTimer);
+    return;
+  }
+  tvShowTopBar();
+  tvShowBottomBar(4000);
+}
+
+/** Celular: botón táctil ▶/❚❚ de la barra inferior. */
+function tvTouchTogglePlay(){
+  const state = tvPlayer;
+  if (!state) return;
+  const video = state.video;
+  try { video.paused ? video.play().catch(() => {}) : video.pause(); } catch(e){}
+  tvUpdateTime();
+  tvShowBottomBar(4000);
 }
 
 function tvUpdateSwitchLabels(){
@@ -2480,9 +2516,23 @@ function wireTvPlayerUi(parts){
     if (state.error) return;
     tvNextCandidate();
   });
+  // Toque en pantalla: en celular alterna las barras; en TV Enter = play/pausa.
   video.addEventListener("click", () => {
-    if (tvPlayer && tvPlayer.video === video && !tvPlayer.menuOpen) handleTvPlayerKey("Enter");
+    if (!tvPlayer || tvPlayer.video !== video || tvPlayer.menuOpen) return;
+    if (tvPlayer.touch){ tvToggleTouchBars(); return; }
+    handleTvPlayerKey("Enter");
   });
+  // Toque en el fondo del overlay (no en botones/barras): mismas barras táctiles.
+  overlay.addEventListener("click", event => {
+    const state = tvPlayer;
+    if (!state || !state.touch || state.menuOpen) return;
+    if (event.target !== overlay) return;
+    tvToggleTouchBars();
+  });
+  // Botones táctiles -10s / ▶❚❚ / +10s (solo visibles en celular).
+  $("#tvPlBack", overlay).addEventListener("click", () => tvSeek(-10));
+  $("#tvPlPlay", overlay).addEventListener("click", () => tvTouchTogglePlay());
+  $("#tvPlFwd", overlay).addEventListener("click", () => tvSeek(10));
 }
 
 async function openTvPlayerOverlay(opts){
@@ -2491,11 +2541,21 @@ async function openTvPlayerOverlay(opts){
   $$(".player-frame.player-fullscreen").forEach(player => player.classList.remove("player-fullscreen"));
   document.body.classList.remove("gateway-player-active");
   const parts = buildTvPlayerOverlay(opts.title);
+  const touchMode = !isTvMode;
+  if (touchMode) parts.overlay.classList.add("tv-player-touch");
   // Montado directo en <html>: ningún transform/zoom/filter/overflow del body o #app
   // en modo TV puede desplazar el origen de position:fixed del overlay.
   (document.documentElement || document.body).append(parts.overlay);
   window.cinenovaTvPlayerActive = true;
   window.CinenovaTvRemote?.setPlayerFullscreen(true);
+  // Celular: landscape automático mientras el reproductor unificado esté abierto.
+  if (touchMode){
+    try { window.CinenovaVault?.setPlayerOrientation?.(true); } catch(e){}
+    try {
+      const lock = screen.orientation?.lock?.("landscape");
+      if (lock && typeof lock.catch === "function") lock.catch(() => {});
+    } catch(e){}
+  }
   tvPlayer = {
     opts,
     overlay: parts.overlay,
@@ -2520,11 +2580,13 @@ async function openTvPlayerOverlay(opts){
     seeking: false,
     error: false,
     firstPlay: true,
-    mount: 0
+    mount: 0,
+    touch: touchMode
   };
   wireTvPlayerUi(parts);
   tvUpdateSwitchLabels();
   tvSetSpinner("Cargando película…");
+  if (touchMode){ tvShowTopBar(); tvShowBottomBar(4000); }
   const list = sortCandidatesByLanguage(
     await fetchGatewaySources(opts.type, opts.id, opts.season, opts.episode));
   if (!tvPlayer || !parts.overlay.isConnected) return; // se cerró mientras cargaban las fuentes
@@ -2556,6 +2618,11 @@ function closeTvPlayer(){
   state.overlay.remove();
   document.body.classList.remove("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(false);
+  // Celular: liberar la orientación forzada al cerrar el reproductor.
+  if (state.touch){
+    try { window.CinenovaVault?.setPlayerOrientation?.(false); } catch(e){}
+    try { screen.orientation?.unlock?.(); } catch(e){}
+  }
   if (isTvMode) requestAnimationFrame(() => {
     const saved = tvPlaybackReturn;
     tvPlaybackReturn = null;
@@ -2694,8 +2761,9 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     const menu = $(".player-server-menu", ui); if (menu) menu.hidden = true;
     $(".player-server-toggle", ui)?.setAttribute("aria-expanded", "false");
   });
-  // Android TV nativo: reproductor propio sin iframes (video + Hls.js + proxy local).
-  if (isNativeApp() && isTvMode){
+  // App nativa (Android TV y celular): reproductor propio unificado sin iframes
+  // (video + Hls.js + proxy local), con D-Pad en TV y táctil en celular.
+  if (isNativeApp()){
     openTvPlayerOverlay({ type, id, season, episode, title: displayTitle, trigger });
     return;
   }

@@ -3612,6 +3612,14 @@ public class MainActivity extends BridgeActivity {
             return MainActivity.this.registerProxyStreamUrl(targetUrl, referer, origin, userAgent, cookie, streamType);
         }
 
+        /** Reproductor unificado (celular): fuerza landscape al abrir y restaura al cerrar. */
+        @JavascriptInterface
+        public void setPlayerOrientation(boolean landscape) {
+            runOnUiThread(() -> MainActivity.this.setRequestedOrientation(landscape
+                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
+        }
+
         @JavascriptInterface
         public void cancelEmbedExtract(String requestId) {
             MainActivity.this.cancelEmbedExtraction(requestId);

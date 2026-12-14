@@ -1534,13 +1534,14 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
-     * Extractor silencioso de embeds (TV y móvil): WebView oculto de 1x1, silenciado y
-     * sin X-Requested-With que carga el embed con su Referer, pulsa los botones
-     * centrales de play y captura el primer stream real (.m3u8 o .mp4) por red o por
-     * hook JS. Al capturarlo (o a los 6,5 s) destruye el WebView y avisa al principal.
+     * Extractor silencioso de embeds (TV y móvil): WebView oculto de 1280x720,
+     * invisible (alpha 0), sin foco y colocado detrás del WebView principal, que
+     * carga el embed con su Referer, repite el auto-clic en los botones de play
+     * cada 900 ms y captura el primer stream real (.m3u8 o .mp4) por red o por
+     * hook JS. Al capturarlo (o a los 10 s) destruye el WebView y avisa al principal.
      */
     private final class EmbedStreamExtractor {
-        private static final long TIMEOUT_MS = 11000L;
+        private static final long TIMEOUT_MS = 10000L;
         private final String requestId;
         private String embedUrl;
         private String refererUrl;
@@ -1564,9 +1565,9 @@ public class MainActivity extends BridgeActivity {
 
         /**
          * Extracción bloqueante para la cascada de descargas: exactamente la misma
-         * extracción silenciosa del reproductor (WebView 360x640 en android.R.id.content,
-         * alpha 0.01, sin X-Requested-With, sigilo anti-bot, hooks JS y toques nativos),
-         * esperando con CountDownLatch hasta timeoutMs. Al capturar el stream por
+         * extracción silenciosa del reproductor (WebView 1280x720 invisible detrás
+         * del WebView principal, sin X-Requested-With, sigilo anti-bot, hooks JS
+         * y toque nativo), esperando con CountDownLatch hasta timeoutMs. Al capturar el stream por
          * shouldInterceptRequest o el hook JS, registra la sesión en LocalStreamProxy
          * con las cabeceras exactas del request, destruye el WebView y devuelve
          * { localProxyUrl, streamType, ... } sin avisos a JS. null = sin stream.
@@ -1616,16 +1617,18 @@ public class MainActivity extends BridgeActivity {
                         } catch (Exception ignored) {}
                     }
                     CookieManager.getInstance().setAcceptThirdPartyCookies(hidden, true);
-                    // Tamaño móvil real (360×640) casi transparente y sin foco: los
-                    // reproductores embebidos no pausan sus timers ni ocultan el botón
-                    // Play por correr en un WebView de 0x0/1x1.
-                    hidden.setVisibility(View.VISIBLE);
-                    hidden.setAlpha(0.01f);
+                    // Tamaño de reproductor real (1280×720), invisible y sin foco,
+                    // colocado detrás del WebView principal (índice 0): los servidores
+                    // ya no lo bloquean por dimensiones 1×1 y nunca roba el foco del
+                    // D-Pad de TV.
+                    hidden.setVisibility(View.INVISIBLE);
+                    hidden.setAlpha(0f);
                     hidden.setFocusable(false);
+                    hidden.setFocusableInTouchMode(false);
                     hidden.setClickable(false);
                     hidden.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                     ViewGroup root = findViewById(android.R.id.content);
-                    root.addView(hidden, new FrameLayout.LayoutParams(360, 640));
+                    root.addView(hidden, 0, new FrameLayout.LayoutParams(1280, 720));
                     hidden.setWebViewClient(new WebViewClient() {
                         @Override
                         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -1648,11 +1651,10 @@ public class MainActivity extends BridgeActivity {
                         public void onPageFinished(WebView view, String url) {
                             try { view.evaluateJavascript(STEALTH_JS, null); } catch (Exception ignored) {}
                             try { view.evaluateJavascript(embedProbeJs(), null); } catch (Exception ignored) {}
-                            // 3 toques táctiles reales (180,320) a los 1000/2600/4800 ms:
-                            // atraviesa embeds que exigen 1-2 clics previos y gesto nativo.
-                            scheduleNativeTap(view, 1000L);
-                            scheduleNativeTap(view, 2600L);
-                            scheduleNativeTap(view, 4800L);
+                            // Toque táctil real en el centro (640,360) a los 1200 ms:
+                            // activa reproductores lazy (Vimeos/VidHide/StreamWish)
+                            // que solo piden el .m3u8 tras un gesto de Play nativo.
+                            scheduleNativeTap(view, 1200L);
                             // Reinyección cada 1500 ms hasta 12000 ms: los embeds
                             // recrean iframes/hook al navegar capas internas.
                             for (long delay = 1500L; delay <= 12000L; delay += 1500L) {
@@ -1793,7 +1795,7 @@ public class MainActivity extends BridgeActivity {
                 + "function mute(win){try{var proto=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(proto&&!proto.__cnEmbedMuted){var op=proto.play;proto.play=function(){try{this.muted=true;this.volume=0;}catch(e){}return op.apply(this,arguments);};proto.__cnEmbedMuted=true;}var nodes=win.document.querySelectorAll('video,audio');for(var i=0;i<nodes.length;i++){try{nodes[i].muted=true;nodes[i].volume=0;}catch(e){}}}catch(e){}}"
                 + "function overlays(win){try{var doc=win.document;if(!doc)return;var vw=(win.innerWidth||(doc.documentElement&&doc.documentElement.clientWidth)||360),vh=(win.innerHeight||(doc.documentElement&&doc.documentElement.clientHeight)||640);var all=doc.querySelectorAll('div,section,aside');for(var i=0;i<all.length;i++){try{var el=all[i];if(!el.style||el.__cnOverlayOk)continue;if(el.querySelector&&el.querySelector('video'))continue;var z=0;try{z=parseInt(win.getComputedStyle(el).zIndex,10)||0;}catch(e){}if(z<100)continue;var r=el.getBoundingClientRect();if(r.width>vw*0.7&&r.height>vh*0.7){el.style.setProperty('pointer-events','none','important');var op=1;try{op=parseFloat(win.getComputedStyle(el).opacity);}catch(e){}if(op<0.06)el.style.setProperty('visibility','hidden','important');el.__cnOverlayOk=true;}}catch(e){}}}catch(e){}}"
                 + "function players(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){var ids=doc.querySelectorAll('[id]');for(var i=0;i<ids.length;i++){try{var pl=win.jwplayer(ids[i].id);if(!pl)continue;var f='';try{var it=pl.getPlaylistItem();if(it)f=it.file||(it.sources&&it.sources[0]?it.sources[0].file:'');}catch(e){}if(!f){try{var q=pl.getPlaylist();if(q&&q.length)f=q[0].file||(q[0].sources&&q[0].sources[0]?q[0].sources[0].file:'');}catch(e){}}if(f)report(win,f);}catch(e){}}}try{if(win.Artplayer&&win.Artplayer.instances){var ks=Object.keys(win.Artplayer.instances);for(var k=0;k<ks.length;k++){try{var a=win.Artplayer.instances[ks[k]];if(a&&a.option&&a.option.url)report(win,a.option.url);}catch(e){}}}}catch(e){}try{if(win.Plyr&&win.Plyr.players){var ps=Object.keys(win.Plyr.players);for(var p=0;p<ps.length;p++){try{var y=win.Plyr.players[ps[p]];if(!y)continue;if(y.url)report(win,y.url);var sc=y.source&&y.source.sources;if(sc&&sc.length&&sc[0].src)report(win,sc[0].src);}catch(e){}}}}catch(e){}try{if(typeof win.videojs==='function'){var vs=doc.querySelectorAll('video-js,video');for(var v=0;v<vs.length;v++){try{var pj=win.videojs(vs[v]);if(pj&&pj.cache_&&pj.cache_.sources){for(var s=0;s<pj.cache_.sources.length;s++){if(pj.cache_.sources[s]&&pj.cache_.sources[s].src)report(win,pj.cache_.sources[s].src);}}}catch(e){}}}}catch(e){}}catch(e){}}"
-                + "function clickPlay(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){try{var jp=win.jwplayer();if(jp&&jp.play)jp.play();}catch(e){}}var vids=doc.querySelectorAll('video');for(var v=0;v<vids.length;v++){try{var pr=vids[v].play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}}var sels=['#pbtn','.pbtn','.vjs-big-play-button','.jw-icon-display','.plyr__control--overlaid','[class*=\"play\" i]','video'];for(var s=0;s<sels.length;s++){var found=doc.querySelectorAll(sels[s]);for(var b=0;b<found.length;b++){var btn=found[b];if(btn.__cnEmbedClick)continue;btn.__cnEmbedClick=true;try{btn.click();}catch(e){}}}}catch(e){}}"
+                + "function clickPlay(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){try{var jp=win.jwplayer();if(jp&&jp.play)jp.play();}catch(e){}}var vids=doc.querySelectorAll('video');for(var v=0;v<vids.length;v++){try{var pr=vids[v].play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}}var now=Date.now();var sels=['#pbtn','.pbtn','.vjs-big-play-button','.jw-icon-display','.plyr__control--overlaid','[class*=\"play\" i]','video'];for(var s=0;s<sels.length;s++){var found=doc.querySelectorAll(sels[s]);for(var b=0;b<found.length;b++){var btn=found[b];if(btn.__cnEmbedClick&&now-btn.__cnEmbedClick<900)continue;btn.__cnEmbedClick=now;try{btn.click();}catch(e){}}}}catch(e){}}"
                 + "function hook(win){try{if(!win||!win.document)return;mute(win);clickPlay(win);overlays(win);players(win);if(win.__cnEmbedHook===win.document)return;win.__cnEmbedHook=win.document;"
                 + "var of=win.fetch;if(typeof of==='function'){win.fetch=function(){var u=arguments[0];try{u=typeof u==='string'?u:(u&&u.url)||String(u);}catch(e){}report(win,u);return of.apply(this,arguments);};}"
                 + "var X=win.XMLHttpRequest;if(X&&X.prototype&&!X.prototype.__cnEmbedOpen){var oo=X.prototype.open;X.prototype.open=function(m,u){try{report(win,u);}catch(e){}return oo.apply(this,arguments);};X.prototype.__cnEmbedOpen=true;}"
@@ -1865,16 +1867,17 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
-    /** Toque nativo DOWN+UP en el centro (180,320) del WebView: activa reproductores
-     *  que exigen un gesto táctil real además del clic por JavaScript. */
+    /** Toque nativo DOWN+UP en el centro (640,360) del WebView oculto de
+     *  1280x720: activa reproductores que exigen un gesto táctil real además
+     *  del clic por JavaScript. */
     private static void scheduleNativeTap(WebView view, long delayMs) {
         view.postDelayed(() -> {
             try {
                 long now = SystemClock.uptimeMillis();
-                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 180f, 320f, 0);
+                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 640f, 360f, 0);
                 view.dispatchTouchEvent(down);
                 down.recycle();
-                MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, 180f, 320f, 0);
+                MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, 640f, 360f, 0);
                 view.dispatchTouchEvent(up);
                 up.recycle();
             } catch (Exception ignored) {

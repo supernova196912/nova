@@ -462,6 +462,19 @@ body.tv-mode .dhero .dinfo .actions .btn { padding:11px 22px; font-size:.96rem; 
    en app.js y aquí se refuerza por si reaparece por alguna vista). */
 body.tv-mode .dinfo .actions [data-act="fav"],
 body.tv-mode .episode-view-info .actions [data-act="fav"] { display: none !important; }
+/* TV: ▶ Reproducir (y ▶ Reproducir episodio) siempre visibles, enfocables y
+   activos para el D-Pad: nunca quedan bloqueados por capas contenedoras. */
+body.tv-mode .dinfo .actions .btn[data-act="play-detail"],
+body.tv-mode .episode-view-info .actions .btn[data-act="episode-view-play"] {
+  visibility: visible !important;
+  pointer-events: auto !important;
+}
+body.tv-mode .dinfo .actions .btn[data-act="play-detail"]:focus,
+body.tv-mode .episode-view-info .actions .btn[data-act="episode-view-play"]:focus {
+  outline: 3px solid #e50914 !important;
+  outline-offset: 4px !important;
+  transform: scale(1.04);
+}
 body.tv-mode .dhero .dinfo .actions, body.native-app .dhero .dinfo .actions { gap:16px; margin:18px 0 26px; }
 body.tv-mode .dhero .dinfo .actions .btn, body.native-app .dhero .dinfo .actions .btn { border-radius:12px; padding:12px 24px; font-weight:700; letter-spacing:.2px; }
 body.tv-mode .card.person { flex-basis:122px; width:122px; text-align:center; }
@@ -978,6 +991,17 @@ body.tv-mode .catalog-page .catalog-grid > .card.focused{
   background-position: center !important;
   background-size: cover !important;
 }
+/* TV: mientras la imagen de fondo de carga está visible, la capa que la pinta
+   (el propio overlay) nunca intercepta puntero; solo el <video> y las barras
+   propias siguen activos. Se retira con el primer playing/loadeddata/canplay. */
+body.tv-mode #tvPlayerOverlay.tv-player-backdrop { pointer-events: none; }
+body.tv-mode #tvPlayerOverlay.tv-player-backdrop > video,
+body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerTopBar,
+body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlServerMenu,
+body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerBottomBar,
+body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerEdgeTop { pointer-events: auto; }
+/* El spinner de carga nunca bloquea toques ni el foco del <video>. */
+.tv-player-spinner { pointer-events: none; }
 #tvPlayerVideo {
   position: relative !important;
   top: auto !important; left: auto !important; right: auto !important; bottom: auto !important;

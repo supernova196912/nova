@@ -1617,7 +1617,7 @@ async function detail(type, id, options = {}){
         ${d.tagline ? `<p class="tagline">“${esc(d.tagline)}”</p>` : ""}
         <p class="overview">${esc(d.overview || "Sin sinopsis disponible.")}</p>
         <div class="actions">
-          ${futureRelease ? '<span class="btn primary future-cta" role="status">Próximamente</span>' : `<button class="btn primary" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}">▶ Reproducir</button>`}
+          ${futureRelease ? '<span class="btn primary future-cta" role="status">Próximamente</span>' : `<button type="button" class="btn primary" tabindex="0" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}">▶ Reproducir</button>`}
           ${tvDetail && trailer ? `<button class="btn ghost" type="button" data-act="trailer" data-key="${esc(trailer.key)}" data-type="${type}" data-id="${d.id}">▶ Tráiler</button>` : ""}
           ${canUseOfflineDownloads() ? offlineDownloadButton({tmdbId:d.id, mediaType:type, title, posterPath:d.poster_path || ""}) : ""}
           ${isTvMode ? "" : `<button class="btn ghost ${fav ? "fav-on" : ""}" data-act="fav" data-type="${type}" data-id="${d.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>`}
@@ -1644,7 +1644,22 @@ async function detail(type, id, options = {}){
   <section class="detail-panel" id="panel-trailer" role="tabpanel" hidden>${staticRow("Tráileres y videos", vids)}</section>`;
   $$("[data-detail-tab]").forEach(tab => tab.onclick = () => activateDetailTab(tab.dataset.detailTab));
   const playerFrame = $(`#player-${d.id} iframe`);
-  requestAnimationFrame(() => { if (isTvMode) $("[data-act='play-detail']")?.focus(); });
+  // TV (body.tv-mode): ▶ Reproducir es el foco inicial de la ficha. Reintentos
+  // breves por si el layout tarda un frame; el botón ya lleva tabindex="0" y
+  // Enter/OK se despacha de forma explícita en el listener global de teclas.
+  if (isTvMode){
+    let focusTries = 0;
+    const focusPlay = () => {
+      if (t !== routeToken) return;
+      const play = $("[data-act='play-detail']");
+      if (!play){ if (++focusTries < 12) setTimeout(focusPlay, 90); return; }
+      if (!play.getClientRects().length && ++focusTries < 12){ setTimeout(focusPlay, 90); return; }
+      play.setAttribute("tabindex", "0");
+      try { play.focus({preventScroll:true}); } catch(e){}
+      play.scrollIntoView?.({block:"nearest", inline:"nearest"});
+    };
+    requestAnimationFrame(focusPlay);
+  }
   if (type === "tv"){
     const seasonSel = $("#playSeason");
     const updateEpisodes = () => {
@@ -2479,9 +2494,9 @@ function tvRemoveEmbedFrame(state){
   }
   state.overlay.classList.remove("tv-player-embed");
 }
-/** Monta el embed (Vimeos/VidHide/StreamWish/Filemoon/2embed) a pantalla
- *  completa, exactamente igual que la Web: <iframe> visible, sin sandbox y con
- *  autoplay; nunca el WebView oculto 1×1 (los servidores lo bloquean). */
+/** Monta el embed a pantalla completa (SOLO celular táctil; en TV nunca se
+ *  usa: tvPlayCandidate extrae el stream y reproduce en #tvPlayerVideo).
+ *  Igual que la Web: <iframe> visible, sin sandbox y con autoplay. */
 function tvShowEmbedFrame(embedUrl){
   const state = tvPlayer;
   if (!state) return;
@@ -2553,12 +2568,37 @@ function tvPlayCandidate(index, statusText){
     });
     return;
   }
-  // Embed (Vimeos/VidHide/StreamWish/Filemoon/2embed): iframe a pantalla completa,
-  // exactamente igual que la Web (directUrl || url). Nunca el WebView oculto 1×1:
-  // los servidores lo bloquean por tamaño o agotan el timeout de extracción.
+  // Embed (Vimeos/VidHide/StreamWish/Filemoon/2embed).
   const embedUrl = directEmbedUrlOf(candidate);
   if (!embedUrl){ tvNextCandidate(); return; }
+  // TV (isNativeApp() && isTvMode): NUNCA un <iframe> — el embed roba el foco
+  // del D-Pad y bloquea la reproducción con el control remoto. Se extrae el
+  // stream real en segundo plano (CinenovaVault.extractEmbedStream) y llega ya
+  // envuelto en LocalStreamProxy (http://127.0.0.1:...) para reproducirlo en
+  // #tvPlayerVideo con Hls.js; si la extracción falla, salta al siguiente
+  // servidor automáticamente (__onCinenovaEmbedFailed → tvNextCandidate).
+  if (isTvMode){ tvStartEmbedExtraction(candidate, embedUrl); return; }
+  // Celular táctil: iframe a pantalla completa, exactamente igual que la Web.
   tvShowEmbedFrame(embedUrl);
+}
+
+/** TV: extracción silenciosa del embed con el extractor nativo de Java. El
+ *  stream resuelto (ya en LocalStreamProxy) se reproduce en #tvPlayerVideo;
+ *  un fallo o timeout avanza al siguiente servidor sin iframes. */
+function tvStartEmbedExtraction(candidate, embedUrl){
+  const state = tvPlayer;
+  if (!state) return;
+  const requestId = "tv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  state.pendingId = requestId;
+  tvSetSpinner("Cargando película…");
+  try {
+    if (typeof window.CinenovaVault?.extractEmbedStream !== "function") throw new Error("extractor nativo no disponible");
+    window.CinenovaVault.extractEmbedStream(requestId, embedUrl,
+      candidateRefererOf(candidate) || "https://novapelis.com/");
+  } catch(e){
+    state.pendingId = "";
+    tvNextCandidate();
+  }
 }
 
 function wireTvPlayerUi(parts){
@@ -2615,15 +2655,20 @@ function wireTvPlayerUi(parts){
     state.seekSpinnerTimer = 0;
     if (!state.error) tvHideSpinner();
   };
+  // La imagen de fondo de carga se retira con los primeros datos/frames listos:
+  // loadeddata/canplay (y playing más abajo) la ocultan de inmediato para que
+  // nunca tape el <video> ni capture interacción.
+  const dismissBackdrop = () => { if (tvPlayer && tvPlayer.video === video) tvDismissBackdrop(); };
   video.addEventListener("seeking", armSeekSpinner);
   video.addEventListener("waiting", armSeekSpinner);
   video.addEventListener("seeked", dismissSeekSpinner);
-  video.addEventListener("canplay", dismissSeekSpinner);
+  video.addEventListener("loadeddata", dismissBackdrop);
+  video.addEventListener("canplay", () => { dismissSeekSpinner(); dismissBackdrop(); });
   video.addEventListener("playing", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
     syncTvVideoViewport(video);
     dismissSeekSpinner();
-    tvDismissBackdrop();
+    dismissBackdrop();
     tvUpdateTime();
     tvShowBottomBar(3000);
   });
@@ -4204,6 +4249,12 @@ window.addEventListener("keydown", e => {
     const focusedEpisode = document.activeElement?.closest?.(".episode-card");
     if (focusedEpisode && document.activeElement?.closest?.(".episode-link") && playEpisodeCardDirect(focusedEpisode, e)) return;
     if (isTvMode && document.activeElement?.matches?.("[data-act='trailer']")){
+      e.preventDefault(); e.stopImmediatePropagation(); document.activeElement.click(); return;
+    }
+    // ▶ Reproducir / ▶ Reproducir episodio: Enter/OK dispara la reproducción al
+    // primer pulso, con click explícito (nunca depende de la acción por defecto
+    // del WebView ni de contenedores padres como el + Mi lista oculto).
+    if (isTvMode && document.activeElement?.matches?.("[data-act='play-detail'],[data-act='episode-view-play']")){
       e.preventDefault(); e.stopImmediatePropagation(); document.activeElement.click(); return;
     }
     const focusedCard = document.activeElement?.closest?.("#app .card");

@@ -63,10 +63,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -2090,6 +2094,8 @@ public class MainActivity extends BridgeActivity {
         long expiresAt;
         String streamType;
         String errorReason;
+        // Proveedor/servidor que logró bajar segmentos: prioridad al reanudar/reintentar.
+        String provider;
 
         JSONObject toJson() {
             JSONObject data = new JSONObject();
@@ -2109,6 +2115,7 @@ public class MainActivity extends BridgeActivity {
                 data.put("expiresAt", expiresAt);
                 data.put("streamType", streamType);
                 data.put("errorReason", errorReason == null ? "" : errorReason);
+                data.put("provider", provider == null ? "" : provider);
             } catch (Exception ignored) {
                 // JSONObject nunca falla con valores primitivos.
             }
@@ -2137,6 +2144,9 @@ public class MainActivity extends BridgeActivity {
         // (extractSync o candidatos hls/mp4): volátil por ejecución, nunca se
         // persiste en source.json porque el puerto no sobrevive al proceso.
         String proxyUrl;
+        // Proveedor/servidor que entregó este stream (etiqueta de la cascada):
+        // se guarda en source.json para priorizarlo al reanudar o reintentar.
+        String provider;
 
         JSONObject toJson() {
             JSONObject data = new JSONObject();
@@ -2154,6 +2164,7 @@ public class MainActivity extends BridgeActivity {
                 data.put("gatewayUrl", gatewayUrl == null ? "" : gatewayUrl);
                 data.put("gatewayKey", gatewayKey == null ? "" : gatewayKey);
                 data.put("appOrigin", appOrigin == null ? "" : appOrigin);
+                data.put("provider", provider == null ? "" : provider);
             } catch (Exception ignored) {
                 // No hay valores problemáticos.
             }
@@ -2175,6 +2186,7 @@ public class MainActivity extends BridgeActivity {
             info.gatewayUrl = data.optString("gatewayUrl", "");
             info.gatewayKey = data.optString("gatewayKey", "");
             info.appOrigin = data.optString("appOrigin", "");
+            info.provider = data.optString("provider", "");
             return info;
         }
     }
@@ -3083,6 +3095,7 @@ public class MainActivity extends BridgeActivity {
             record.expiresAt = data.optLong("expiresAt", 0);
             record.streamType = data.optString("streamType", "mp4");
             record.errorReason = data.optString("errorReason", "");
+            record.provider = data.optString("provider", "");
             return record;
         }
 
@@ -3338,6 +3351,45 @@ public class MainActivity extends BridgeActivity {
             return current == null || "paused".equals(current.status);
         }
 
+        /** URL del proxy local: caduca al reiniciar el proceso (el puerto muere). */
+        private static boolean isLocalProxyUrl(String url) {
+            String value = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
+            return value.startsWith("http://127.0.0.1/") || value.startsWith("http://localhost/");
+        }
+
+        /** true cuando el stream fresco no puede continuar los segmentos ya
+         *  guardados (otro proveedor u otro tipo de stream): empezar de cero. */
+        private static boolean incompatibleResume(StreamInfo stored, StreamInfo fresh) {
+            if (stored == null || fresh == null) return false;
+            if ("mp4".equals(fresh.streamType) && !"mp4".equals(stored.streamType)) return true;
+            String storedProvider = stored.provider == null ? "" : stored.provider.trim();
+            String freshProvider = fresh.provider == null ? "" : fresh.provider.trim();
+            return !storedProvider.isEmpty() && !freshProvider.isEmpty()
+                && !storedProvider.equalsIgnoreCase(freshProvider);
+        }
+
+        /** Borra los segmentos y auxiliares ya descargados: se cambia de
+         *  proveedor/tipo y los .ts.cnv previos son incompatibles (resolución y
+         *  códec distintos). El avance se reinicia a cero. */
+        private static void clearVaultSegments(DownloadRecord record, File directory) {
+            File[] files = directory.listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    String name = file.getName();
+                    if ((name.startsWith("seg_") && (name.endsWith(".ts.cnv") || name.endsWith(".ts.cnv.tmp")))
+                        || name.equals("map.bin.cnv") || name.equals("key.bin.cnv")
+                        || name.equals("index.m3u8.cnv")) {
+                        try { file.delete(); } catch (Exception ignored) {}
+                    }
+                }
+            }
+            if (record != null) {
+                record.bytesDownloaded = 0;
+                record.totalBytes = 0;
+                record.progress = 0;
+            }
+        }
+
         /**
          * Renovación automática del enlace: consulta de nuevo /v1/sources y
          * devuelve un StreamInfo fresco priorizando el mismo servidor/proveedor
@@ -3354,10 +3406,13 @@ public class MainActivity extends BridgeActivity {
             GatewaySources sources = resolveGatewaySources(String.valueOf(record.tmdbId),
                 "tv".equals(record.mediaType), record.season, record.episode, 5000, 6000, base, key, app);
             final String expiredHost = hostOf(expired.url == null ? "" : expired.url);
+            final String expiredProvider = expired.provider == null ? "" : expired.provider.trim();
             List<GatewayCandidate> candidates = new ArrayList<>(sources.ordered);
-            // Mismo servidor primero; después LAT y streams directos antes que embeds.
+            // Mismo proveedor primero (segmentos compatibles); después mismo host,
+            // LAT y streams directos antes que embeds.
             candidates.sort((left, right) ->
-                Integer.compare(renewPriority(right, expiredHost), renewPriority(left, expiredHost)));
+                Integer.compare(renewPriority(right, expiredHost, expiredProvider),
+                    renewPriority(left, expiredHost, expiredProvider)));
             for (GatewayCandidate candidate : candidates) {
                 if (cascadeStopped(record.itemId)) return null;
                 if (candidate == null || candidate.url == null || candidate.url.isEmpty()) continue;
@@ -3371,6 +3426,8 @@ public class MainActivity extends BridgeActivity {
                     fresh.proxyUrl = proxyUrlFor(fresh);
                 }
                 fresh.userAgent = downloadUserAgent(fresh.userAgent);
+                // Proveedor que entregó el enlace fresco: prioridad en la renovación.
+                fresh.provider = candidate.label == null ? "" : candidate.label;
                 // La renovación conserva los candidatos del reproductor en source.json.
                 fresh.prefetchedSources = expired.prefetchedSources == null ? "" : expired.prefetchedSources;
                 return fresh;
@@ -3378,10 +3435,13 @@ public class MainActivity extends BridgeActivity {
             return null;
         }
 
-        /** Prioridad de renovación: mismo servidor (4) > LAT (2) > directo (1). */
-        private int renewPriority(GatewayCandidate candidate, String expiredHost) {
+        /** Prioridad de renovación: mismo proveedor (8, segmentos compatibles) >
+         *  mismo host (4) > LAT (2) > directo (1). */
+        private int renewPriority(GatewayCandidate candidate, String expiredHost, String expiredProvider) {
             if (candidate == null || candidate.url == null || candidate.url.isEmpty()) return 0;
             int score = 0;
+            if (expiredProvider != null && !expiredProvider.isEmpty()
+                && expiredProvider.equalsIgnoreCase(candidate.label == null ? "" : candidate.label)) score += 8;
             if (expiredHost != null && !expiredHost.isEmpty()
                 && expiredHost.equals(hostOf(candidate.url))) score += 4;
             if (candidate.lat) score += 2;
@@ -3429,6 +3489,8 @@ public class MainActivity extends BridgeActivity {
             }
             info.prefetchedSources = prefetchedJson == null ? "" : prefetchedJson;
             info.userAgent = downloadUserAgent(info.userAgent);
+            // Proveedor que entregó el enlace: prioridad al reanudar o reintentar.
+            info.provider = label;
             // La extracción tarda: si el usuario pausó o borró mientras tanto, no se descarga.
             if (cascadeStopped(record.itemId)) return false;
             // Validación del primer segmento: no basta con obtener una URL .m3u8.
@@ -3453,6 +3515,15 @@ public class MainActivity extends BridgeActivity {
         private boolean runCandidateDownload(DownloadRecord record, StreamInfo info) {
             if (record == null || info == null || info.url == null || info.url.isEmpty()) return false;
             synchronized (this) { startedItems.add(record.itemId); }
+            // Proveedor distinto al que bajó los segmentos previos (o salto de HLS a
+            // MP4): los .ts.cnv guardados son incompatibles, se borran antes de empezar.
+            String previousProvider = record.provider == null ? "" : record.provider.trim();
+            String nextProvider = info.provider == null ? "" : info.provider.trim();
+            if ((!previousProvider.isEmpty() && !nextProvider.isEmpty()
+                    && !previousProvider.equalsIgnoreCase(nextProvider))
+                || ("mp4".equals(info.streamType) && !"mp4".equals(record.streamType))) {
+                clearVaultSegments(record, new File(vaultDir, record.itemId));
+            }
             // source.json renueva las credenciales si venían vacías (descargas viejas).
             ensureGatewayContext(info, gatewayOrigin(), gatewayApiKey(), "https://novapelis.com");
             try {
@@ -3461,6 +3532,7 @@ public class MainActivity extends BridgeActivity {
                 markError(record, "source_write_failed");
                 return false;
             }
+            record.provider = nextProvider;
             record.status = "downloading";
             record.errorReason = "";
             syncRecord(record);
@@ -3686,6 +3758,24 @@ public class MainActivity extends BridgeActivity {
                 if (!contextAgent.isEmpty()) mobileDownloadUserAgent = contextAgent;
                 // Descargas viejas traían el UA fijo desactualizado: se normaliza al real.
                 info.userAgent = downloadUserAgent(info.userAgent);
+                // Nunca se reutiliza la sesión 127.0.0.1 guardada (el puerto muere con
+                // el proceso): sesión nueva de /v1/sources priorizando el proveedor
+                // que bajó los .ts.cnv ya en disco, conservándolos intactos.
+                StreamInfo fresh = renewStreamLink(record, info);
+                if (fresh != null) {
+                    if (incompatibleResume(info, fresh)) {
+                        clearVaultSegments(record, new File(vaultDir, itemId));
+                    }
+                    info = fresh;
+                    try {
+                        writeText(new File(new File(vaultDir, itemId), "source.json"), info.toJson().toString());
+                    } catch (IOException ignored) {
+                        // source.json no es crítico: la sesión ya quedó registrada.
+                    }
+                } else if (isLocalProxyUrl(info.url)) {
+                    return result(false, "source_unavailable");
+                }
+                record.provider = info.provider == null ? "" : info.provider;
                 record.status = "downloading";
                 record.errorReason = "";
                 syncRecord(record);
@@ -3701,9 +3791,10 @@ public class MainActivity extends BridgeActivity {
         }
 
         /**
-         * Reintentar: si no se bajó nada o el fallo fue HTTP 401/403/404/410 (enlace
-         * bloqueado o expirado), borra source.json para pedir un enlace fresco a
-         * /v1/sources en vez de reintentar la misma URL bloqueada.
+         * Reintentar: conserva los .ts.cnv válidos ya en disco y pide siempre una
+         * sesión nueva de /v1/sources priorizando el mismo proveedor que bajó los
+         * segmentos (nunca reutiliza la URL guardada, menos aún una 127.0.0.1). Si
+         * cambia de proveedor, borra los segmentos previos incompatibles.
          */
         @JavascriptInterface
         public String retryDownload(String itemId, String gatewayContextJson) {
@@ -3722,13 +3813,6 @@ public class MainActivity extends BridgeActivity {
             String contextAgent = context.optString("userAgent", "").trim();
             if (!contextAgent.isEmpty()) mobileDownloadUserAgent = contextAgent;
             final File sourceFile = new File(new File(vaultDir, itemId), "source.json");
-            String reason = record.errorReason == null ? "" : record.errorReason;
-            boolean staleLink = reason.contains("403") || reason.contains("401")
-                || reason.contains("404") || reason.contains("410")
-                || reason.toLowerCase(Locale.ROOT).contains("expir");
-            if (record.bytesDownloaded <= 0 || staleLink) {
-                try { if (sourceFile.exists()) sourceFile.delete(); } catch (Exception ignored) {}
-            }
             DownloadTask task;
             synchronized (tasks) { task = tasks.remove(itemId); }
             if (task != null) {
@@ -3753,15 +3837,26 @@ public class MainActivity extends BridgeActivity {
                 if (cascadeStopped(itemId)) return;
                 if (sourceFile.exists()) {
                     try {
-                        StreamInfo info = StreamInfo.fromJson(new JSONObject(readText(sourceFile)));
-                        if (storedGateway[0].isEmpty()) storedGateway[0] = info.gatewayUrl == null ? "" : info.gatewayUrl;
-                        if (storedGateway[1].isEmpty()) storedGateway[1] = info.gatewayKey == null ? "" : info.gatewayKey;
-                        if (storedGateway[2].isEmpty()) storedGateway[2] = info.appOrigin == null ? "" : info.appOrigin;
-                        storedPrefetched[0] = info.prefetchedSources == null ? "" : info.prefetchedSources;
-                        info.userAgent = downloadUserAgent(info.userAgent);
+                        StreamInfo stored = StreamInfo.fromJson(new JSONObject(readText(sourceFile)));
+                        if (storedGateway[0].isEmpty()) storedGateway[0] = stored.gatewayUrl == null ? "" : stored.gatewayUrl;
+                        if (storedGateway[1].isEmpty()) storedGateway[1] = stored.gatewayKey == null ? "" : stored.gatewayKey;
+                        if (storedGateway[2].isEmpty()) storedGateway[2] = stored.appOrigin == null ? "" : stored.appOrigin;
+                        storedPrefetched[0] = stored.prefetchedSources == null ? "" : stored.prefetchedSources;
+                        stored.userAgent = downloadUserAgent(stored.userAgent);
                         if (cascadeStopped(itemId)) return;
-                        if (runCandidateDownload(pending, info)) return;
-                        Log.d("CinenovaVault", "Reintento con source.json falló; se resuelve de nuevo");
+                        // Nunca se reutiliza la URL guardada (menos aún una sesión
+                        // 127.0.0.1 caducada): sesión nueva de /v1/sources con el
+                        // mismo proveedor primero, conservando los .ts.cnv en disco.
+                        StreamInfo fresh = renewStreamLink(pending, stored);
+                        if (fresh != null) {
+                            if (runCandidateDownload(pending, fresh)) return;
+                            Log.d("CinenovaVault", "Reintento renovado falló; se resuelve de nuevo");
+                        } else if (!isLocalProxyUrl(stored.url)) {
+                            if (runCandidateDownload(pending, stored)) return;
+                            Log.d("CinenovaVault", "Reintento con source.json falló; se resuelve de nuevo");
+                        } else {
+                            Log.d("CinenovaVault", "source.json solo trae sesión local caducada");
+                        }
                     } catch (Exception error) {
                         Log.d("CinenovaVault", "source.json no usable: " + error.getMessage());
                         try { sourceFile.delete(); } catch (Exception ignored) {}
@@ -3964,8 +4059,9 @@ public class MainActivity extends BridgeActivity {
 
     /** Descarga en segundo plano con reanudación por Range y cifrado al vuelo. */
     private final class DownloadTask implements Runnable {
-        /** Renovaciones automáticas del enlace (token vencido) por descarga. */
-        private static final int MAX_LINK_RENEWALS = 3;
+        /** Renovaciones automáticas en caliente (token vencido a mitad de
+         *  película): hasta 4 seguidas, siempre del mismo proveedor. */
+        private static final int MAX_LINK_RENEWALS = 4;
         private final DownloadRecord record;
         private final StreamInfo info;
         private final CinenovaVault owner;
@@ -3978,6 +4074,9 @@ public class MainActivity extends BridgeActivity {
         volatile boolean cancelled;
         volatile HttpURLConnection connection;
         volatile InputStream inputStream;
+        // Conexiones vivas de los 4 hilos de segmentos: cancel() las corta todas
+        // de inmediato al pausar, borrar o detener el lote.
+        private final List<HttpURLConnection> activeLinks = new CopyOnWriteArrayList<>();
 
         DownloadTask(DownloadRecord record, StreamInfo info, CinenovaVault owner) {
             this.record = record;
@@ -4184,7 +4283,9 @@ public class MainActivity extends BridgeActivity {
                 String cookie = mergedCookies(info.cookie, cookieForUrl(current));
                 if (!cookie.isEmpty()) link.setRequestProperty("Cookie", cookie);
                 if (range != null && !range.isEmpty()) link.setRequestProperty("Range", range);
-                connection = link;
+                // La conexión solo se registra en el campo compartido desde los
+                // caminos de un hilo (mp4/manifiesto); los 4 hilos de segmentos
+                // usan activeLinks para no pisarse entre sí.
                 int code = link.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String location = link.getHeaderField("Location");
@@ -4348,10 +4449,11 @@ public class MainActivity extends BridgeActivity {
         }
 
         /**
-         * HLS con reanudación real por segmento y renovación del enlace: los
+         * HLS con reanudación real por segmento y renovación en caliente: los
          * segmentos ya guardados no se vuelven a pedir por red, y si el token
-         * temporal vence a mitad de la bajada (HTTP 401/403/410 con bytes ya
-         * descargados) se consulta /v1/sources y se retoma desde lo guardado.
+         * vence a mitad de película (HTTP 401/403/410) se renueva la sesión del
+         * mismo proveedor (hasta 4 veces, sin marcar error al usuario) y se
+         * sigue bajando exactamente desde los .ts.cnv que faltan.
          */
         private void downloadHls(File directory) throws IOException {
             while (!cancelled) {
@@ -4367,6 +4469,8 @@ public class MainActivity extends BridgeActivity {
                     return;
                 } catch (LinkExpiredException error) {
                     if (cancelled) return;
+                    // Sin bytes previos no hay nada que conservar: la cascada
+                    // pasa al siguiente candidato en lugar de martillar.
                     if (record.bytesDownloaded <= 0 || !renewLink()) throw error;
                 }
             }
@@ -4397,6 +4501,8 @@ public class MainActivity extends BridgeActivity {
             info.origin = fresh.origin;
             info.userAgent = fresh.userAgent;
             info.cookie = fresh.cookie;
+            // El proveedor viaja con el enlace: prioridad si el token vuelve a vencer.
+            info.provider = fresh.provider == null ? "" : fresh.provider;
             info.manifestText = fresh.manifestText == null ? "" : fresh.manifestText;
             info.segmentUrl = fresh.segmentUrl == null ? "" : fresh.segmentUrl;
             info.autoSegments = fresh.autoSegments;
@@ -4423,14 +4529,6 @@ public class MainActivity extends BridgeActivity {
             return current == null || "paused".equals(current.status);
         }
 
-        /** Peso real estimado: media por segmento × total (tarjeta: 793 MB / 1.65 GB). */
-        private void estimateTotalBytes(int completedSegments, int totalSegments) {
-            long estimatedTotal = completedSegments > 0
-                ? Math.max(record.bytesDownloaded, (record.bytesDownloaded * totalSegments) / completedSegments)
-                : record.bytesDownloaded;
-            record.totalBytes = estimatedTotal;
-        }
-
         private void downloadHlsAttempt(File directory) throws IOException {
             boolean embedded = info.manifestText != null && !info.manifestText.isEmpty();
             // Playlist HTTP por el proxy local: el manifiesto llega ya reescrito
@@ -4455,69 +4553,63 @@ public class MainActivity extends BridgeActivity {
                 }
             }
             String[] lines = playlist.split("\\r?\\n");
+            // Plan de descarga en una sola pasada: llave/mapa se piden al vuelo
+            // (son diminutos) y los segmentos se clasifican entre los ya guardados
+            // en disco (no se vuelven a pedir) y los pendientes (4 hilos paralelos).
+            List<String> localLines = new ArrayList<>();
+            List<String[]> pending = new ArrayList<>();
+            int index = 0;
+            int totalSegments = 0;
+            int doneSegments = 0;
+            long existingBytes = 0;
             for (String raw : lines) {
                 String line = raw.trim();
-                if (line.startsWith("#EXT-X-MAP")) {
+                if (line.isEmpty()) continue;
+                if (line.startsWith("#EXT-X-KEY")) {
+                    if (line.toUpperCase(Locale.ROOT).contains("METHOD=AES-128")) {
+                        String uri = attribute(line, "URI");
+                        if (uri != null && !uri.isEmpty()) {
+                            byte[] key = fetchBytesWithRetries(manifestMediaUrl(baseUrl, uri, embedded));
+                            if (key.length > 0) owner.cipher.writeEncrypted(new File(directory, "key.bin.cnv"), key);
+                        }
+                    }
+                    localLines.add(line.replaceAll("URI=\"[^\"]*\"", "URI=\"key\""));
+                } else if (line.startsWith("#EXT-X-MAP")) {
                     // Segmento de inicialización fMP4: mismas cabeceras que el manifiesto.
                     String uri = attribute(line, "URI");
                     if (uri != null && !uri.isEmpty()) {
                         byte[] map = fetchBytesWithRetries(manifestMediaUrl(baseUrl, uri, embedded));
                         if (map.length > 0) owner.cipher.writeEncrypted(new File(directory, "map.bin.cnv"), map);
                     }
-                    continue;
-                }
-                if (!line.startsWith("#EXT-X-KEY") || !line.toUpperCase(Locale.ROOT).contains("METHOD=AES-128")) continue;
-                String uri = attribute(line, "URI");
-                if (uri != null && !uri.isEmpty()) {
-                    byte[] key = fetchBytesWithRetries(manifestMediaUrl(baseUrl, uri, embedded));
-                    if (key.length > 0) owner.cipher.writeEncrypted(new File(directory, "key.bin.cnv"), key);
-                }
-            }
-            List<String> localLines = new ArrayList<>();
-            int index = 0;
-            int totalSegments = 0;
-            for (String raw : lines) {
-                String line = raw.trim();
-                if (!line.isEmpty() && !line.startsWith("#")) totalSegments += 1;
-            }
-            long last = System.currentTimeMillis();
-            for (String raw : lines) {
-                if (cancelled) return;
-                String line = raw.trim();
-                if (line.startsWith("#EXT-X-KEY")) {
-                    localLines.add(line.replaceAll("URI=\"[^\"]*\"", "URI=\"key\""));
-                } else if (line.startsWith("#EXT-X-MAP")) {
                     localLines.add(line.replaceAll("URI=\"[^\"]*\"", "URI=\"map\""));
-                } else if (!line.isEmpty() && !line.startsWith("#")) {
+                } else if (!line.startsWith("#")) {
+                    totalSegments += 1;
                     String name = String.format(Locale.ROOT, "seg_%05d.ts", index++);
                     File existing = new File(directory, name + ".cnv");
-                    // Segmento ya guardado (completo: >512 B tras el nonce): no se
+                    // Segmento completo ya guardado (>512 B tras el nonce): no se
                     // vuelve a pedir por red; pausar/reintentar/renovar retoma aquí.
                     if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH + 512) {
-                        record.bytesDownloaded += existing.length() - VAULT_NONCE_LENGTH;
-                        estimateTotalBytes(index, totalSegments);
+                        existingBytes += existing.length() - VAULT_NONCE_LENGTH;
+                        doneSegments += 1;
                         localLines.add(name);
                         continue;
                     }
-                    byte[] segment = fetchBytesWithRetries(manifestMediaUrl(baseUrl, line, embedded));
-                    requireValidSegment(segment, line);
-                    owner.cipher.writeEncrypted(existing, segment);
-                    record.bytesDownloaded += segment.length;
-                    estimateTotalBytes(index, totalSegments);
-                    record.progress = totalSegments > 0
-                        ? (int) Math.min(99, index * 100L / totalSegments) : record.progress;
-                    long now = System.currentTimeMillis();
-                    if (now - last >= 500) {
-                        owner.syncRecord(record);
-                        owner.emitProgress(record, "downloading", "downloading");
-                        last = now;
-                    }
+                    pending.add(new String[]{name, manifestMediaUrl(baseUrl, line, embedded)});
                     localLines.add(name);
-                } else if (!line.isEmpty()) {
+                } else {
                     localLines.add(line);
                 }
             }
-            if (index == 0) throw new IOException("Playlist HLS sin segmentos");
+            if (totalSegments == 0) throw new IOException("Playlist HLS sin segmentos");
+            record.bytesDownloaded = existingBytes;
+            record.totalBytes = Math.max(record.totalBytes, existingBytes);
+            record.progress = (int) Math.min(99, doneSegments * 100L / totalSegments);
+            // Descarga paralela de los pendientes: 4 hilos, .tmp + rename atómico.
+            if (!pending.isEmpty() && !cancelled) {
+                downloadSegmentsParallel(directory, pending, existingBytes, doneSegments, totalSegments);
+            }
+            if (cancelled) return;
+            // Todos los segmentos en disco: índice local cifrado y peso real.
             StringBuilder localPlaylist = new StringBuilder();
             for (String line : localLines) localPlaylist.append(line).append('\n');
             owner.cipher.writeEncrypted(new File(directory, "index.m3u8.cnv"),
@@ -4525,6 +4617,127 @@ public class MainActivity extends BridgeActivity {
             record.streamType = "m3u8";
             // Terminada la descarga el peso real es lo bajado (no el estimado).
             record.totalBytes = record.bytesDownloaded;
+        }
+
+        /**
+         * Descarga paralela de segmentos con 4 hilos: cada uno escribe .cnv.tmp y
+         * renombra al terminar (nunca quedan truncados al pausar o cortar la red).
+         * El token vencido (HTTP 401/403/410) aborta el lote entero sin marcar
+         * error para renovar la sesión en caliente y seguir por los que faltan.
+         * El progreso se actualiza con contadores atómicos y se emite cada 500 ms;
+         * cancelled/paused detiene los 4 hilos de inmediato.
+         */
+        private void downloadSegmentsParallel(File directory, List<String[]> pending,
+                                               long existingBytes, int existingCount, int totalSegments)
+                throws IOException {
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+            AtomicLong newBytes = new AtomicLong(0);
+            AtomicInteger completed = new AtomicInteger(existingCount);
+            AtomicBoolean linkExpired = new AtomicBoolean(false);
+            AtomicReference<IOException> batchFailure = new AtomicReference<>(null);
+            try {
+                for (String[] segment : pending) {
+                    final String name = segment[0];
+                    final String url = segment[1];
+                    pool.execute(() -> {
+                        if (cancelled || linkExpired.get() || batchFailure.get() != null) return;
+                        try {
+                            byte[] bytes = fetchSegment(url);
+                            requireValidSegment(bytes, url);
+                            // .tmp + rename: sin archivos truncados al pausar o cortar.
+                            File tmp = new File(directory, name + ".cnv.tmp");
+                            owner.cipher.writeEncrypted(tmp, bytes);
+                            File target = new File(directory, name + ".cnv");
+                            if (target.exists()) target.delete();
+                            if (!tmp.renameTo(target)) throw new IOException("No se pudo finalizar " + name);
+                            newBytes.addAndGet(bytes.length);
+                            completed.incrementAndGet();
+                        } catch (IOException error) {
+                            if (error instanceof LinkExpiredException) {
+                                // Token vencido a mitad de película: renovar sin error visible.
+                                linkExpired.set(true);
+                            } else if (batchFailure.compareAndSet(null, error)) {
+                                Log.d("CinenovaVault", "Segmento fallido (" + name + "): " + error.getMessage());
+                            }
+                        }
+                    });
+                }
+            } finally {
+                pool.shutdown();
+            }
+            // Progreso cada 500 ms desde el hilo de la descarga; contadores atómicos.
+            long last = System.currentTimeMillis();
+            while (true) {
+                try {
+                    if (pool.awaitTermination(500L, TimeUnit.MILLISECONDS)) break;
+                } catch (InterruptedException error) {
+                    Thread.currentThread().interrupt();
+                    cancelled = true;
+                }
+                long now = System.currentTimeMillis();
+                record.bytesDownloaded = existingBytes + newBytes.get();
+                record.progress = (int) Math.min(99, completed.get() * 100L / totalSegments);
+                record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
+                if (!cancelled && now - last >= 500) {
+                    owner.syncRecord(record);
+                    owner.emitProgress(record, "downloading", "downloading");
+                    last = now;
+                }
+                if (cancelled && pool.isTerminated()) break;
+            }
+            if (cancelled) return;
+            // Contabilización final exacta antes de generar el índice local.
+            record.bytesDownloaded = existingBytes + newBytes.get();
+            record.progress = (int) Math.min(99, completed.get() * 100L / totalSegments);
+            if (linkExpired.get()) throw new LinkExpiredException("HTTP 403 (token vencido)");
+            IOException failure = batchFailure.get();
+            if (failure != null) throw failure;
+        }
+
+        /**
+         * GET de un segmento con reintentos propios (4 intentos, esperas de
+         * 800/1600/3000 ms), sin tocar la conexión compartida del mp4/manifiesto:
+         * cada hilo registra su conexión en activeLinks para que cancel() la
+         * corte de inmediato. El token vencido (401/403/410) sube al instante.
+         */
+        private byte[] fetchSegment(String url) throws IOException {
+            IOException last = null;
+            for (int attempt = 0; attempt < 4; attempt += 1) {
+                if (attempt > 0) {
+                    long wait = attempt == 1 ? 800L : attempt == 2 ? 1600L : 3000L;
+                    if (!waitRetry(wait)) throw new IOException("Descarga cancelada");
+                }
+                if (cancelled) throw new IOException("Descarga cancelada");
+                HttpURLConnection link = null;
+                try {
+                    link = openConnection(url);
+                    activeLinks.add(link);
+                    int code = link.getResponseCode();
+                    if (code == 401 || code == 403 || code == 410) throw httpFailure(code);
+                    if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+                    try (InputStream stream = link.getInputStream()) {
+                        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+                        byte[] buffer = new byte[16384];
+                        int read;
+                        while (!cancelled && (read = stream.read(buffer)) != -1) output.write(buffer, 0, read);
+                        if (cancelled) throw new IOException("Descarga cancelada");
+                        long expected = link.getContentLengthLong();
+                        if (expected > 0 && output.size() < expected) {
+                            throw new IOException("unexpected end of stream (" + output.size() + "/" + expected + ")");
+                        }
+                        return output.toByteArray();
+                    }
+                } catch (IOException error) {
+                    last = error;
+                    if (error instanceof LinkExpiredException) throw error;
+                } finally {
+                    if (link != null) {
+                        activeLinks.remove(link);
+                        try { link.disconnect(); } catch (Exception ignored) {}
+                    }
+                }
+            }
+            throw last == null ? new IOException("Error de segmento") : last;
         }
 
         private void downloadAutoHls(File directory) throws IOException {
@@ -4814,6 +5027,11 @@ public class MainActivity extends BridgeActivity {
         private void closeInput() {
             try { if (inputStream != null) inputStream.close(); } catch (Exception ignored) {}
             try { if (connection != null) connection.disconnect(); } catch (Exception ignored) {}
+            // Los 4 hilos de segmentos se detienen al instante al pausar/cancelar.
+            for (HttpURLConnection link : activeLinks) {
+                try { link.disconnect(); } catch (Exception ignored) {}
+            }
+            activeLinks.clear();
         }
     }
 

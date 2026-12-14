@@ -261,6 +261,15 @@ body.native-app .player-server-ui { top:52px; left:14px; }
   border-radius: 50%;
   animation: player-loader-spin .9s linear infinite;
 }
+/* Imagen de la película de fondo mientras carga el reproductor:
+   se oculta solo cuando el gateway confirma reproducción real. */
+.player-loader.player-loader-backdrop {
+  background-image: linear-gradient(180deg, rgba(10,10,10,.42), rgba(10,10,10,.72)), var(--player-loader-backdrop);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: cover;
+  color: #f5f5f5;
+}
 @keyframes player-loader-spin { to { transform: rotate(360deg); } }
 .player-frame.player-fullscreen iframe,
 .player-frame.player-fullscreen[data-gateway-player="1"] iframe {
@@ -449,6 +458,10 @@ body.tv-mode .dhero .dinfo .overview { display:-webkit-box; -webkit-box-orient:v
 body.tv-mode .dhero .dinfo .crew { display:flex; flex-wrap:nowrap; gap:18px; overflow:hidden; white-space:nowrap; margin-top:10px; font-size:.82rem; }
 body.tv-mode .dhero .dinfo .actions { gap:10px; margin-top:12px; }
 body.tv-mode .dhero .dinfo .actions .btn { padding:11px 22px; font-size:.96rem; }
+/* TV: + Mi lista no existe en Series ni Películas (se elimina del DOM
+   en app.js y aquí se refuerza por si reaparece por alguna vista). */
+body.tv-mode .dinfo .actions [data-act="fav"],
+body.tv-mode .episode-view-info .actions [data-act="fav"] { display: none !important; }
 body.tv-mode .dhero .dinfo .actions, body.native-app .dhero .dinfo .actions { gap:16px; margin:18px 0 26px; }
 body.tv-mode .dhero .dinfo .actions .btn, body.native-app .dhero .dinfo .actions .btn { border-radius:12px; padding:12px 24px; font-weight:700; letter-spacing:.2px; }
 body.tv-mode .card.person { flex-basis:122px; width:122px; text-align:center; }
@@ -955,6 +968,15 @@ body.tv-mode .catalog-page .catalog-grid > .card.focused{
   background: #000 !important;
   display: flex !important; align-items: center !important; justify-content: center !important;
   z-index: 2147483647 !important;
+}
+/* Imagen de la película mientras el reproductor nativo carga el stream.
+   La capa base #tvPlayerOverlay declara background:#000 !important; esta
+   regla es más específica y solo pinta la imagen hasta el evento playing. */
+#tvPlayerOverlay.tv-player-backdrop {
+  background-image: linear-gradient(180deg, rgba(0,0,0,.38), rgba(0,0,0,.66)), var(--tv-player-backdrop) !important;
+  background-repeat: no-repeat !important;
+  background-position: center !important;
+  background-size: cover !important;
 }
 #tvPlayerVideo {
   position: relative !important;

@@ -85,6 +85,10 @@ export async function onRequestGet({ request, env, params }) {
   }
   const upstreamUrl = new URL(`https://api.themoviedb.org/3/${path}`);
   upstreamUrl.search = incomingUrl.search;
+  // Blindaje infantil: el proxy nunca consulta contenido adulto, venga o no
+  // como parámetro del cliente (el menú infantil y el modo infantil dependen
+  // de que /api/tmdb no pueda devolver resultados marcados como adultos).
+  upstreamUrl.searchParams.set("include_adult", "false");
   const headers = new Headers({ Accept: "application/json" });
   if (apiKey.startsWith("eyJ")) {
     headers.set("Authorization", `Bearer ${apiKey}`);

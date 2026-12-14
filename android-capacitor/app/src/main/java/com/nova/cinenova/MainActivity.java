@@ -104,7 +104,8 @@ public class MainActivity extends BridgeActivity {
     /** Nunca se bloquean: Turnstile y hosts de reproductores de video. */
     private static final String[] PROTECTED_HOST_MARKERS = {
         "challenges.cloudflare.com", "xmovie", "streamwish", "vidhide", "filemoon",
-        "bysedikamoum.com"
+        "bysedikamoum.com", "vimeos", "vidara", "fastream", "videoapp",
+        "hlswish", "unlimplay", "vg.novapelis.com"
     };
     /** Filemoon firma sus segmentos con la IP del cliente: se extrae en el WebView del teléfono. */
     private static final String[] FILEMOON_HOST_MARKERS = {
@@ -146,7 +147,9 @@ public class MainActivity extends BridgeActivity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        // Compatibilidad: https y http mezclados en el mismo reproductor sin romper
+        // el resto del shell (Vimeos/VidHide/StreamWish/Filemoon/UnLimPlay lo exigen).
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setUserAgentString(settings.getUserAgentString().replace("; wv", ""));
         // User-Agent real del WebView para las descargas móviles (nunca un fijo desactualizado).
         webUserAgent = WebSettings.getDefaultUserAgent(MainActivity.this).replace("; wv", "");

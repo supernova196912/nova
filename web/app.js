@@ -62,8 +62,11 @@ const app = $("#app");
 const KIDS_MODE_KEY = "cinenova-kids-mode";
 const KIDS_PIN_KEY = "cinenova-parent-pin";
 const KIDS_MOVIE_GENRES = "16,10751";
-const KIDS_TV_GENRES = "16,10762";
-const KIDS_EXCLUDED_GENRES = "27,80,53,10752";
+// Series: exclusivamente género Kids (10762), nunca Animación general.
+const KIDS_TV_GENRES = "10762";
+// Drama, Terror, Suspenso, Crimen, Romance y Bélica jamás en contenido infantil.
+const KIDS_EXCLUDED_GENRES = "18,27,53,80,10749,10752";
+const KIDS_TV_EXCLUDED_GENRES = "18,27,53,80,10749,10752,10763,10764,10767";
 let kidsModeEnabled = store.get(KIDS_MODE_KEY, false) === true;
 let currentDetailContext = null;
 let currentEpisodeCount = 1;
@@ -153,8 +156,11 @@ function kidsApiParams(path, params){
   const out = {...params, include_adult:false};
   const listPath = /\/discover\/|\/trending\/|\/search\/|\/movie\/(popular|top_rated|now_playing|upcoming)|\/tv\/(popular|top_rated|on_the_air|airing_today)/.test(path);
   if (listPath){
-    out.with_genres = /^\/(tv|discover\/tv|trending\/tv|search\/tv)(\/|$)/.test(path) ? KIDS_TV_GENRES : KIDS_MOVIE_GENRES;
-    out.without_genres = KIDS_EXCLUDED_GENRES;
+    const tvList = /^\/(tv|discover\/tv|trending\/tv|search\/tv)(\/|$)/.test(path);
+    out.with_genres = tvList ? KIDS_TV_GENRES : KIDS_MOVIE_GENRES;
+    out.without_genres = tvList ? KIDS_TV_EXCLUDED_GENRES : KIDS_EXCLUDED_GENRES;
+    // Películas: certificación US G (máximo PG garantizado de sobra).
+    if (!tvList){ out.certification_country = "US"; out["certification.lte"] = "G"; }
   }
   return out;
 }
@@ -181,7 +187,7 @@ function normalizeGatewayUrl(value){
 function gatewayUrlOverride(){
   try { return normalizeGatewayUrl(localStorage.getItem(GATEWAY_URL_KEY)); } catch(e) { return ""; }
 }
-function gatewayEmbedSrc(type, id, season, episode){
+function gatewayEmbedSrc(type, id, season, episode, backdropPath){
   const base = VIDEO_GATEWAY_URL.replace(/\/+$/, "");
   if (!base) return "";
   const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
@@ -190,6 +196,9 @@ function gatewayEmbedSrc(type, id, season, episode){
   const u = new URL(base + path, location.href);
   // nova dibuja el único selector de servidores (dentro del reproductor).
   u.searchParams.set("embed", "1");
+  // Imagen de la película visible mientras arranca el reproductor del gateway.
+  const backdropUrl = img(String(backdropPath || ""), "w780");
+  if (backdropUrl) u.searchParams.set("backdrop", backdropUrl);
   const preferredSource = String(store.get(PLAYER_SOURCE_KEY, "") || "");
   if (preferredSource) u.searchParams.set("candidateId", preferredSource);
   if (isTvMode) u.searchParams.set("cn_tv", "1");
@@ -827,10 +836,10 @@ const LISTS = {
   "doramas-japoneses": {t:"Doramas japoneses", type:"tv", path:"/discover/tv", p:() => ({with_original_language:"ja", without_genres:16, sort_by:"popularity.desc"}), tabs:["doramas","peliculas-coreanas","doramas-chinos","doramas-japoneses"]},
   "argentinas":        {t:"Cine argentino", type:"movie", path:"/discover/movie", p:() => ({with_origin_country:"AR", sort_by:"popularity.desc"})},
   "latinas":           {t:"Series latinoamericanas", type:"tv", path:"/discover/tv", p:() => ({with_origin_country:"AR|MX|CO|CL|BR", sort_by:"popularity.desc"})},
-  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751|16", without_genres:"27,80,53,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762|10751", without_genres:"27,80,53,10752,10763,10764,10767", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16|10751", without_genres:"27,80,53,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"16|10762", without_genres:"27,80,53,10752,10763,10764,10767", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751|16", without_genres:"18,27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"G", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"18,27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16|10751", without_genres:"18,27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"G", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"18,27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
   "telenovelas":       {t:"Telenovelas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10766, sort_by:"popularity.desc"})},
   "guerra-politica":   {t:"Guerra y política", type:"tv", path:"/discover/tv", p:() => ({with_genres:10768, sort_by:"popularity.desc"})},
   "documentales-series":{t:"Series documentales", type:"tv", path:"/discover/tv", p:() => ({with_genres:99, sort_by:"popularity.desc"})},
@@ -872,12 +881,13 @@ function rowsHTML(rows){
   }) : `<section class="row" data-row="${row.id}"><div class="rhead"><h2>${esc(row.title)}</h2><a href="${row.href}">Ver todo ›</a></div><div class="rwrap"><div class="scroller">${skel(8)}</div></div></section>`).join("");
 }
 function isChildCatalogItem(item, type = item.media_type){
-  if (!item || type === "person" || item.adult) return false;
+  if (!item || type === "person" || item.adult === true) return false;
   const media = type === "tv" || type === "movie" ? type : item.media_type;
   if (media !== "tv" && media !== "movie") return false;
   const genres = item.genre_ids || (item.genres || []).map(g => g.id) || [];
-  const allowed = media === "tv" ? [16, 10762] : [16, 10751];
-  return genres.some(id => allowed.includes(id)) && !genres.some(id => [27, 80, 53, 10752].includes(id));
+  // Series: exclusivamente Kids (10762); películas: Familia/Animación infantil.
+  const allowed = media === "tv" ? [10762] : [16, 10751];
+  return genres.some(id => allowed.includes(id)) && !genres.some(id => [18, 27, 53, 80, 10749, 10752].includes(id));
 }
 function rowEpisode(item){
   const episode = item?.last_episode_to_air;
@@ -1198,7 +1208,7 @@ function tvPlayMovieCard(card){
   const title = card.dataset.title || card.querySelector(".ctitle")?.textContent || "";
   const poster = card.dataset.posterPath || "";
   tvPlaybackReturn = { hash: location.hash || "#/", categoryIndex: tvCategoryIndex, itemId: String(id) };
-  currentDetailContext = { id, type:"movie", title, runTime:0, posterPath: poster };
+  currentDetailContext = { id, type:"movie", title, runTime:0, posterPath: poster, backdropPath: card.dataset.backdropPath || poster };
   startDetailPlayback(id, "movie", 1, 1, { title, poster_path: poster });
   return true;
 }
@@ -1211,7 +1221,7 @@ async function home(){
   app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(rows);
   observeRows(app);
   try{
-    const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {with_genres:10751,certification_country:"AR","certification.lte":"ATP",include_adult:false,sort_by:"popularity.desc"} : {});
+    const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {with_genres:"16,10751", without_genres:"18,27,53,80,10749,10752", certification_country:"US", "certification.lte":"G", include_adult:false, sort_by:"popularity.desc"} : {});
     if (t !== routeToken) return;
     renderHero(d.results.filter(x => x.backdrop_path && x.media_type !== "person" && isReleased(x) && (!kidsModeEnabled || isChildCatalogItem(x, x.media_type || "movie"))).slice(0, 5));
   }catch(e){
@@ -1388,19 +1398,21 @@ function kidsCatalogPage(){
   const tabs = `<div class="tabs">${L.tabs.map(x => `<a class="chip ${x === "infantiles" ? "on" : ""}" href="#/lista/${x}">${esc(LISTS[x].t)}</a>`).join("")}</div>`;
   app.innerHTML = `<div class="page catalog-page">
     ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Infantil"}], {static:isTvMode}) : ""}
-    <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Solo contenido familiar: películas y series con clasificación PG o inferior.</p></div></div>
+    <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Solo contenido para niños chicos: películas con clasificación G (máximo PG) y series del género infantil verificado.</p></div></div>
     ${tabs}
     <section class="block kids-block"><div class="rhead"><h2>Películas</h2><span id="kidsMovieCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsMoviesGrid"></div></section>
     <section class="block kids-block"><div class="rhead"><h2>Series</h2><span id="kidsSeriesCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsSeriesGrid"></div></section>
   </div>`;
-  const safeFilter = x => x.poster_path && !x.adult && !(x.genre_ids || []).some(g => [27,80,53,10752].includes(g));
+  // Doble blindaje: filtros del servidor (G/Kids) + descarte local de adultos
+  // y de géneros no infantiles (Drama, Terror, Suspense, Crimen, Romance, Bélica).
+  const safeFilter = x => x.poster_path && x.adult !== true && !(x.genre_ids || []).some(g => [18,27,53,80,10749,10752].includes(g));
   infiniteGrid($("#kidsMoviesGrid"), "/discover/movie", {
-    with_genres:"10751|16", without_genres:"27,80,53,10752", include_adult:false,
-    certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"
+    with_genres:"10751|16", without_genres:"18,27,53,80,10749,10752", include_adult:false,
+    certification_country:"US", "certification.lte":"G", sort_by:"popularity.desc"
   }, "movie", safeFilter, null, {countSelector:"#kidsMovieCount", syncPage:false});
   infiniteGrid($("#kidsSeriesGrid"), "/discover/tv", {
-    with_genres:"10762|10751", without_genres:"27,80,53,10752,10763,10764,10767", include_adult:false,
-    certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"
+    with_genres:"10762", without_genres:"18,27,53,80,10749,10752,10763,10764,10767", include_adult:false,
+    sort_by:"popularity.desc"
   }, "tv", safeFilter, null, {countSelector:"#kidsSeriesCount", syncPage:false});
 }
 
@@ -1487,10 +1499,11 @@ function getCert(d, type){
   return "";
 }
 function isChildApprovedDetail(data,type){
-  if (data.adult) return false;
+  if (data.adult === true) return false;
   const genres = (data.genres || []).map(g => g.id);
-  const allowed = type === "tv" ? [16, 10762] : [16, 10751];
-  if (!genres.some(id => allowed.includes(id)) || genres.some(id => [27, 80, 53, 10752].includes(id))) return false;
+  // Series: exclusivamente Kids (10762); películas: Familia/Animación infantil.
+  const allowed = type === "tv" ? [10762] : [16, 10751];
+  if (!genres.some(id => allowed.includes(id)) || genres.some(id => [18, 27, 53, 80, 10749, 10752].includes(id))) return false;
   const cert = getCert(data, type);
   return !cert || /^(ATP|G|U|AL|0|TV-Y|TV-Y7|TV-G)$/i.test(cert);
 }
@@ -1515,7 +1528,7 @@ async function detail(type, id, options = {}){
   if (kidsModeEnabled && !isChildApprovedDetail(d,type)){
     app.innerHTML = `<div class="page"><h1>No disponible en modo infantil</h1><p class="muted">Este título no tiene una clasificación infantil confirmada.</p><a class="btn primary" href="#/">Volver al inicio</a></div>`; return;
   }
-  currentDetailContext = {id,type,title:titleOf(d),runTime:Number(d.episode_run_time?.[0]) || 45,posterPath:d.poster_path || ""};
+  currentDetailContext = {id,type,title:titleOf(d),runTime:Number(d.episode_run_time?.[0]) || 45,posterPath:d.poster_path || "",backdropPath:d.backdrop_path || d.poster_path || ""};
   if (!d.overview){ try{ const en = await api(`/${type}/${id}`, {language:"en-US"}); d.overview = en.overview; }catch(e){} }
   if (t !== routeToken) return;
   remember(d, type);
@@ -1604,7 +1617,7 @@ async function detail(type, id, options = {}){
           ${futureRelease ? '<span class="btn primary future-cta" role="status">Próximamente</span>' : `<button class="btn primary" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}">▶ Reproducir</button>`}
           ${tvDetail && trailer ? `<button class="btn ghost" type="button" data-act="trailer" data-key="${esc(trailer.key)}" data-type="${type}" data-id="${d.id}">▶ Tráiler</button>` : ""}
           ${canUseOfflineDownloads() ? offlineDownloadButton({tmdbId:d.id, mediaType:type, title, posterPath:d.poster_path || ""}) : ""}
-          <button class="btn ghost ${fav ? "fav-on" : ""}" data-act="fav" data-type="${type}" data-id="${d.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
+          ${isTvMode ? "" : `<button class="btn ghost ${fav ? "fav-on" : ""}" data-act="fav" data-type="${type}" data-id="${d.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>`}
           ${tvApp ? "" : '<button class="btn ghost" data-act="share">↗ Compartir</button>'}
         </div>
         ${crewBits.length && !tvDetail ? `<div class="crew">${crewBits.join("")}</div>` : ""}
@@ -1708,7 +1721,7 @@ async function episodeView(id, season, episode, slug){
     }
   }
   if (t !== routeToken) return;
-  currentDetailContext = {id:d.id, type:"tv", title, runTime:runtime || 45, posterPath:d.poster_path || ""};
+  currentDetailContext = {id:d.id, type:"tv", title, runTime:runtime || 45, posterPath:d.poster_path || "", backdropPath:d.backdrop_path || ep.still_path || d.poster_path || ""};
   remember(d, "tv");
   const seoTitle = `${title} — ${numberLabel}${ep.name ? ` · ${ep.name}` : ""} — NOVAPELIS`;
   document.title = seoTitle;
@@ -1730,7 +1743,7 @@ async function episodeView(id, season, episode, slug){
         <div class="actions">
           <button class="btn primary" type="button" data-act="episode-view-play" data-id="${id}" data-season="${season}" data-episode="${episode}" data-name="${esc(ep.name || "")}" data-runtime="${runtime}">▶ Reproducir episodio</button>
           ${download}
-          <button class="btn ghost ${fav ? "fav-on" : ""}" type="button" data-act="fav" data-type="tv" data-id="${id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
+          ${isTvMode ? "" : `<button class="btn ghost ${fav ? "fav-on" : ""}" type="button" data-act="fav" data-type="tv" data-id="${id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>`}
         </div>
         <div class="episode-nav-row">${navLink(prev, "‹ Anterior", "prev")}${navLink(next, "Siguiente ›", "next")}</div>
         <a class="season-back" href="${detailHref("tv", d)}?temporada=${season}">Ver todos los episodios de la temporada ${season}</a>
@@ -2049,6 +2062,13 @@ function tvSetSpinner(text){
 function tvHideSpinner(){
   const state = tvPlayer;
   if (state) state.spinner.classList.add("hidden");
+}
+/** Reproducción real confirmada: retira la imagen de fondo del overlay. */
+function tvDismissBackdrop(){
+  const state = tvPlayer;
+  if (!state) return;
+  state.overlay.classList.remove("tv-player-backdrop");
+  try { state.overlay.style.removeProperty("--tv-player-backdrop"); } catch(e){}
 }
 
 function tvFmtTime(value){
@@ -2525,6 +2545,7 @@ function wireTvPlayerUi(parts){
     if (!tvPlayer || tvPlayer.video !== video) return;
     syncTvVideoViewport(video);
     dismissSeekSpinner();
+    tvDismissBackdrop();
     tvUpdateTime();
     tvShowBottomBar(3000);
   });
@@ -2571,6 +2592,13 @@ async function openTvPlayerOverlay(opts){
   const parts = buildTvPlayerOverlay(opts.title);
   const touchMode = !isTvMode;
   if (touchMode) parts.overlay.classList.add("tv-player-touch");
+  // Imagen de la película de fondo mientras el reproductor nativo carga el
+  // stream; se retira únicamente con reproducción real (evento playing).
+  const overlayBackdropUrl = img(String(opts.backdropPath || ""), "w780");
+  if (overlayBackdropUrl){
+    parts.overlay.classList.add("tv-player-backdrop");
+    parts.overlay.style.setProperty("--tv-player-backdrop", `url('${overlayBackdropUrl.replace(/["'\\\s]/g, "")}')`);
+  }
   // Montado directo en <html>: ningún transform/zoom/filter/overflow del body o #app
   // en modo TV puede desplazar el origen de position:fixed del overlay.
   (document.documentElement || document.body).append(parts.overlay);
@@ -2789,14 +2817,20 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     const menu = $(".player-server-menu", ui); if (menu) menu.hidden = true;
     $(".player-server-toggle", ui)?.setAttribute("aria-expanded", "false");
   });
+  // Imagen de la película (backdrop con respaldo poster) visible mientras
+  // carga el reproductor en Web, Celular y TV: viaja al gateway (&backdrop=)
+  // y queda de fondo del contenedor .player-frame con un spinner encima.
+  const triggerBackdrop = trigger?.dataset?.backdropPath || trigger?.closest?.("[data-backdrop-path]")?.dataset.backdropPath || "";
+  const playbackBackdropPath = String(currentDetailContext?.backdropPath || currentDetailContext?.posterPath || triggerBackdrop || "");
+  const playerBackdropUrl = img(playbackBackdropPath, "w780");
   // App nativa (Android TV y celular): reproductor propio unificado sin iframes
   // (video + Hls.js + proxy local), con D-Pad en TV y táctil en celular.
   if (isNativeApp()){
-    openTvPlayerOverlay({ type, id, season, episode, title: displayTitle, trigger });
+    openTvPlayerOverlay({ type, id, season, episode, title: displayTitle, trigger, backdropPath: playbackBackdropPath });
     return;
   }
   const overlayPlayback = isNativeApp() || isTvMode;
-  const gatewaySrc = gatewayEmbedSrc(type, id, season, episode);
+  const gatewaySrc = gatewayEmbedSrc(type, id, season, episode, playbackBackdropPath);
   if (!gatewaySrc) return toast("No se pudo preparar el reproductor del gateway.");
   const playerURL = new URL(gatewaySrc, location.href);
   const gatewayOverlay = isNativeApp() || isTvMode;
@@ -2816,7 +2850,9 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     frame.allow = "autoplay; fullscreen; encrypted-media; picture-in-picture"; frame.referrerPolicy = "origin";
     frame.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
     try { frame.focus({preventScroll:true}); } catch(e) {}
-    const loader = createPlayerLoader();
+    // TV navegador: el gateway (cn_tv=1) reporta cinenova-player-time; la capa
+    // con la imagen se retira recién con reproducción real (tiempo > 0).
+    const loader = createPlayerLoader(playerBackdropUrl, true);
     frame.addEventListener("load", () => {
       try { frame.focus({preventScroll:true}); } catch(e) {}
       schedulePlayerLoaderRemoval(loader);
@@ -2849,12 +2885,12 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   frame.dataset.gatewayPlayer = gatewaySrc ? "1" : "0";
   if (frame.dataset.loadedSrc !== src){
     frame.dataset.loadedSrc = src;
-    if (overlayPlayback){
-      const loader = createPlayerLoader(); player.append(loader);
-      frame.addEventListener("load", () => { sendPlayerContext(frame); schedulePlayerLoaderRemoval(loader); focusPlayerFrame(frame, true); }, {once:true});
-    } else {
-      frame.addEventListener("load", () => { sendPlayerContext(frame); try { frame.focus({preventScroll:true}); } catch(e) {} }, {once:true});
-    }
+    // Web: la imagen de la película queda de fondo del .player-frame con un
+    // spinner encima mientras carga el iframe; al terminar, el gateway dibuja
+    // esa misma imagen (&backdrop=) hasta confirmar reproducción real.
+    const loader = createPlayerLoader(playerBackdropUrl);
+    player.append(loader);
+    frame.addEventListener("load", () => { sendPlayerContext(frame); schedulePlayerLoaderRemoval(loader); try { frame.focus({preventScroll:true}); } catch(e) {} }, {once:true});
     frame.src = src;
     try { frame.focus({preventScroll:true}); } catch(e) {}
   } else {
@@ -3183,19 +3219,48 @@ function handlePlayerHudKeyCore(key, event){
 
   return false;
 }
-function createPlayerLoader(){
+function createPlayerLoader(backdropUrl, keepUntilPlayback){
   const loader = document.createElement("div");
   loader.className = "player-loader"; loader.setAttribute("aria-live", "polite");
+  if (backdropUrl){
+    loader.classList.add("player-loader-backdrop");
+    loader.style.setProperty("--player-loader-backdrop", `url('${String(backdropUrl).replace(/["'\\\s]/g, "")}')`);
+  }
   loader.innerHTML = '<div class="spinner"></div><span>Cargando reproductor…</span>';
-  loader._fallbackTimer = setTimeout(() => removePlayerLoader(loader), 4000);
+  if (keepUntilPlayback) loader.dataset.keepUntilPlayback = "1";
+  armPlayerLoaderFallback(loader, keepUntilPlayback ? 20000 : 4000);
   return loader;
 }
+function armPlayerLoaderFallback(loader, ms){
+  clearTimeout(loader._fallbackTimer);
+  // Red de seguridad: si el reproductor nunca confirma reproducción, la capa
+  // se retira para no tapar avisos propios del gateway (nunca antes de eso
+  // cuando sí hay confirmación vía cinenova-player-time con tiempo > 0).
+  loader._fallbackTimer = setTimeout(() => removePlayerLoader(loader), ms);
+}
 function schedulePlayerLoaderRemoval(loader){
+  if (!loader || !loader.isConnected) return;
   clearTimeout(loader._fallbackTimer); clearTimeout(loader._hideTimer);
+  if (loader.dataset.keepUntilPlayback === "1"){
+    // El gateway (cn_tv/cn_app) reporta el inicio real: la imagen se oculta
+    // únicamente con cinenova-player-time de tiempo > 0.
+    armPlayerLoaderFallback(loader, 20000);
+    return;
+  }
+  // Sin reporte de tiempo (modo embed web), el iframe ya carga con la misma
+  // imagen (&backdrop=): la capa de nova se retira y la imagen sigue visible
+  // dentro del gateway hasta que arranca la reproducción de verdad.
   loader._hideTimer = setTimeout(() => removePlayerLoader(loader), 600);
 }
 function removePlayerLoader(loader){
   clearTimeout(loader._fallbackTimer); clearTimeout(loader._hideTimer); loader.remove();
+}
+/** Retira la capa de carga cuando el reproductor confirma reproducción real. */
+function dismissPlayerLoadingBackdrop(sourceWindow){
+  if (!sourceWindow) return;
+  const player = $$(".player-frame").find(p => $("iframe", p)?.contentWindow === sourceWindow);
+  if (!player) return;
+  $$(".player-loader", player).forEach(removePlayerLoader);
 }
 function showPlayerHud(key){
   const player = $(".player-frame.player-fullscreen");
@@ -3286,7 +3351,11 @@ window.addEventListener("message", event => {
     try { frame?.focus?.({preventScroll:true}); frame?.contentWindow?.postMessage({type:"cinenova-player-focus"}, "*"); } catch(e){}
     showPlayerHud();
   }
-  else if (type === "cinenova-player-time") updateNextEpisodeButton(event.data?.currentTime, event.data?.duration);
+  else if (type === "cinenova-player-time"){
+    updateNextEpisodeButton(event.data?.currentTime, event.data?.duration);
+    // Inicio real de reproducción: la imagen de carga del contenedor se oculta.
+    if (Number(event.data?.currentTime) > 0) dismissPlayerLoadingBackdrop(event.source);
+  }
   else if (type === "cinenova-player-ended") showNextEpisodeOnEnded();
   else if (type === "cinenova-next-episode"){
     const frame = $(".player-frame.player-fullscreen iframe") || $(".player-frame iframe");
@@ -4087,7 +4156,11 @@ window.addEventListener("keydown", e => {
   }
   const actionGroup = current.closest(".dinfo .actions");
   if (actionGroup && (e.key === "ArrowLeft" || e.key === "ArrowRight")){
-    const items = $$('button:not(:disabled)', actionGroup), index = items.indexOf(current);
+    // Solo botones visibles: el foco salta directo entre Reproducir y Tráiler
+    // sin quedarse atrapado en elementos ocultos (p. ej. + Mi lista fuera del DOM).
+    const items = $$('button:not(:disabled)', actionGroup)
+      .filter(el => el.getClientRects().length && getComputedStyle(el).display !== "none");
+    const index = items.indexOf(current);
     const next = items[index + (e.key === "ArrowLeft" ? -1 : 1)];
     if (index >= 0){ e.preventDefault(); if (next) next.focus({preventScroll:true}); else if (e.key === "ArrowLeft") $("#tvSidebar [data-r].active")?.focus({preventScroll:true}); return; }
   }

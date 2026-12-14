@@ -116,6 +116,9 @@ public class MainActivity extends BridgeActivity {
     private String configuredApiHost = "";
     private String configuredGatewayHost = "";
     private String configuredApiKey = "";
+    /** UA real del WebView (sin "; wv") y el que envía web/app.js para descargas. */
+    private volatile String webUserAgent = "";
+    private volatile String mobileDownloadUserAgent = "";
     private CinenovaVault vault;
     private volatile StreamExtractor activeExtractor;
     private volatile EmbedStreamExtractor activeEmbedExtractor;
@@ -137,6 +140,8 @@ public class MainActivity extends BridgeActivity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         settings.setUserAgentString(settings.getUserAgentString().replace("; wv", ""));
+        // User-Agent real del WebView para las descargas móviles (nunca un fijo desactualizado).
+        webUserAgent = WebSettings.getDefaultUserAgent(MainActivity.this).replace("; wv", "");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(bridge.getWebView(), true);
         settings.setSupportMultipleWindows(false);
@@ -305,6 +310,21 @@ public class MainActivity extends BridgeActivity {
     private String gatewayApiKey() {
         String key = configuredApiKey == null ? "" : configuredApiKey.trim();
         return key.isEmpty() ? "cinenova-dev-key" : key;
+    }
+
+    /** UA de descarga: el que envía web/app.js o el real del WebView; VAULT_USER_AGENT es último respaldo. */
+    private String vaultUserAgent() {
+        String provided = mobileDownloadUserAgent == null ? "" : mobileDownloadUserAgent.trim();
+        if (!provided.isEmpty()) return provided;
+        String webDefault = webUserAgent == null ? "" : webUserAgent.trim();
+        return webDefault.isEmpty() ? VAULT_USER_AGENT : webDefault;
+    }
+
+    /** Conserva el UA propio del candidato y sustituye el VAULT_USER_AGENT desactualizado. */
+    private String downloadUserAgent(String candidateAgent) {
+        String provided = candidateAgent == null ? "" : candidateAgent.trim();
+        if (!provided.isEmpty() && !VAULT_USER_AGENT.equals(provided)) return provided;
+        return vaultUserAgent();
     }
 
     /** Candidato completo de /v1/sources para la cascada de descargas (LAT primero). */
@@ -493,10 +513,24 @@ public class MainActivity extends BridgeActivity {
             JSONObject root = new JSONObject(body.toString());
             JSONArray candidates = root.optJSONArray("candidates");
             if (candidates == null) candidates = root.optJSONArray("sources");
-            if (candidates == null) return sources;
+            return parseGatewaySources(candidates, origin, app);
+        } catch (Exception error) {
+            Log.d("CinenovaGateway", "Sin stream directo para " + id + ": " + error.getMessage());
+            return sources;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
 
-            StreamInfo first = null;
-            StreamInfo latino = null;
+    /**
+     * Convierte los candidatos de /v1/sources (consulta fresca o el prefetch que
+     * mandó web/app.js desde el reproductor) en GatewaySources ordenados.
+     */
+    private GatewaySources parseGatewaySources(JSONArray candidates, String origin, String app) {
+        GatewaySources sources = new GatewaySources();
+        StreamInfo first = null;
+        StreamInfo latino = null;
+        if (candidates != null) {
             for (int position = 0; position < candidates.length(); position += 1) {
                 JSONObject candidate = candidates.optJSONObject(position);
                 if (candidate == null) continue;
@@ -552,25 +586,20 @@ public class MainActivity extends BridgeActivity {
                     latino = info;
                 }
             }
-            StreamInfo chosen = latino != null ? latino : first;
-            sources.direct = chosen;
-            if (chosen != null) {
-                Log.d("CinenovaGateway", "Stream directo " + chosen.streamType + " para " + id);
-            }
-            if (sources.filemoon != null) {
-                Log.d("CinenovaGateway", "Embed Filemoon para extracción local: " + sources.filemoon);
-            }
-            if (!sources.embeds.isEmpty()) {
-                Log.d("CinenovaGateway", "Embeds directos del gateway para " + id + ": " + sources.embeds.size()
-                    + " (primero: " + sources.embeds.get(0) + ")");
-            }
-            return sources;
-        } catch (Exception error) {
-            Log.d("CinenovaGateway", "Sin stream directo para " + id + ": " + error.getMessage());
-            return sources;
-        } finally {
-            if (connection != null) connection.disconnect();
         }
+        StreamInfo chosen = latino != null ? latino : first;
+        sources.direct = chosen;
+        if (chosen != null) {
+            Log.d("CinenovaGateway", "Stream directo " + chosen.streamType);
+        }
+        if (sources.filemoon != null) {
+            Log.d("CinenovaGateway", "Embed Filemoon para extracción local: " + sources.filemoon);
+        }
+        if (!sources.embeds.isEmpty()) {
+            Log.d("CinenovaGateway", "Embeds directos del gateway: " + sources.embeds.size()
+                + " (primero: " + sources.embeds.get(0) + ")");
+        }
+        return sources;
     }
 
     /** Normaliza una URL relativa del catálogo contra el origen del gateway. */
@@ -974,7 +1003,7 @@ public class MainActivity extends BridgeActivity {
             info.url = url;
             info.referer = pageUrl == null ? "" : pageUrl.trim();
             info.origin = liveOriginOf(info.referer);
-            info.userAgent = VAULT_USER_AGENT;
+            info.userAgent = vaultUserAgent();
             info.cookie = cookieForUrl(url);
             info.streamType = lower.contains(".mp4") && !lower.contains(".m3u8") ? "mp4" : "m3u8";
             current.deliver(info);
@@ -997,7 +1026,7 @@ public class MainActivity extends BridgeActivity {
             info.referer = page;
             info.origin = liveOriginOf(page);
             String agent = userAgent == null ? "" : userAgent.trim();
-            info.userAgent = agent.isEmpty() ? VAULT_USER_AGENT : agent;
+            info.userAgent = agent.isEmpty() ? vaultUserAgent() : agent;
             info.streamType = "m3u8";
             info.manifestText = manifest;
             current.deliver(info);
@@ -1999,6 +2028,8 @@ public class MainActivity extends BridgeActivity {
         String manifestText;
         String segmentUrl;
         boolean autoSegments;
+        // Candidatos /v1/sources que ya resolvió el reproductor (prefetch de web/app.js).
+        String prefetchedSources;
         // Credenciales del gateway que usa la descarga: se guardan en source.json
         // para que retry/resume reconsulten /v1/sources con la misma clave y origen.
         String gatewayUrl;
@@ -2017,6 +2048,7 @@ public class MainActivity extends BridgeActivity {
                 data.put("manifestText", manifestText == null ? "" : manifestText);
                 data.put("segmentUrl", segmentUrl == null ? "" : segmentUrl);
                 data.put("autoSegments", autoSegments);
+                data.put("prefetchedSources", prefetchedSources == null ? "" : prefetchedSources);
                 data.put("gatewayUrl", gatewayUrl == null ? "" : gatewayUrl);
                 data.put("gatewayKey", gatewayKey == null ? "" : gatewayKey);
                 data.put("appOrigin", appOrigin == null ? "" : appOrigin);
@@ -2037,6 +2069,7 @@ public class MainActivity extends BridgeActivity {
             info.manifestText = data.optString("manifestText", "");
             info.segmentUrl = data.optString("segmentUrl", "");
             info.autoSegments = data.optBoolean("autoSegments", false);
+            info.prefetchedSources = data.optString("prefetchedSources", "");
             info.gatewayUrl = data.optString("gatewayUrl", "");
             info.gatewayKey = data.optString("gatewayKey", "");
             info.appOrigin = data.optString("appOrigin", "");
@@ -3046,7 +3079,7 @@ public class MainActivity extends BridgeActivity {
             info.url = url;
             info.referer = pageUrl == null ? "" : pageUrl;
             info.origin = originOf(info.referer);
-            info.userAgent = VAULT_USER_AGENT;
+            info.userAgent = vaultUserAgent();
             info.streamType = lower.contains(".mp4") && !lower.contains(".m3u8") && !lower.contains("mpegurl")
                 ? "mp4" : "m3u8";
             Log.d("CinenovaVault", "Stream reportado por JS (" + info.streamType + "): " + url);
@@ -3075,7 +3108,7 @@ public class MainActivity extends BridgeActivity {
             info.referer = page;
             info.origin = originOf(page);
             String agent = userAgent == null ? "" : userAgent.trim();
-            info.userAgent = agent.isEmpty() ? VAULT_USER_AGENT : agent;
+            info.userAgent = agent.isEmpty() ? vaultUserAgent() : agent;
             info.streamType = "m3u8";
             info.manifestText = manifest;
             StreamExtractor extractor = activeExtractor;
@@ -3092,6 +3125,8 @@ public class MainActivity extends BridgeActivity {
             }
             // source.json conserva el gateway/clave/origen para retry y resume.
             ensureGatewayContext(info, gatewayOrigin(), gatewayApiKey(), "https://novapelis.com");
+            // UA real del WebView: el reportado por el extractor suele ser el fijo desactualizado.
+            info.userAgent = downloadUserAgent(info.userAgent);
             try {
                 writeText(new File(new File(vaultDir, record.itemId), "source.json"), info.toJson().toString());
             } catch (IOException error) {
@@ -3158,8 +3193,7 @@ public class MainActivity extends BridgeActivity {
             info.url = candidate.url;
             info.referer = candidate.referer == null ? "" : candidate.referer;
             info.origin = candidate.origin == null ? "" : candidate.origin;
-            info.userAgent = candidate.userAgent == null || candidate.userAgent.isEmpty()
-                ? VAULT_USER_AGENT : candidate.userAgent;
+            info.userAgent = downloadUserAgent(candidate.userAgent);
             info.cookie = candidate.cookie == null ? "" : candidate.cookie;
             info.streamType = "mp4".equals(candidate.kind) ? "mp4" : "m3u8";
             return info;
@@ -3199,6 +3233,9 @@ public class MainActivity extends BridgeActivity {
                     : directInfoOf(candidate);
                 if (fresh == null || fresh.url == null || fresh.url.isEmpty()) continue;
                 ensureGatewayContext(fresh, base, key, app);
+                fresh.userAgent = downloadUserAgent(fresh.userAgent);
+                // La renovación conserva los candidatos del reproductor en source.json.
+                fresh.prefetchedSources = expired.prefetchedSources == null ? "" : expired.prefetchedSources;
                 return fresh;
             }
             return null;
@@ -3215,17 +3252,28 @@ public class MainActivity extends BridgeActivity {
             return score;
         }
 
-        /** Detalle por servidor para el resumen "Falló: Vidara (404), Vimeos (timeout)". */
+        /** Detalle por servidor para el resumen "Falló: Vimeos: HTTP 403, Vidara: timeout". */
         private static void logFailure(List<String> failureLog, String label, String reason) {
             if (failureLog == null) return;
-            String detail = label + " (" + reason + ")";
+            String detail = reason == null ? "" : reason.trim();
+            if (detail.isEmpty()) detail = "sin enlace";
+            // El detalle ya trae el proveedor ("HTTP 403 · Vimeos (segmento)"): no se repite.
+            if (!detail.toLowerCase(Locale.ROOT).contains(label.toLowerCase(Locale.ROOT))) {
+                detail = label + ": " + detail;
+            }
             if (!failureLog.contains(detail)) failureLog.add(detail);
         }
 
-        /** Intenta un candidato (directo o embed) y espera su resultado completo. */
+        /**
+         * Intenta un candidato (directo o embed) y espera su resultado completo.
+         * Antes de aceptarlo valida dentro del mismo intento que el servidor
+         * entregue video real (master → variante → primer segmento): un .m3u8
+         * que responde 403/404/timeout/HTML se descarta y se sigue con el
+         * siguiente candidato, igual que hace el reproductor.
+         */
         private boolean tryCandidate(DownloadRecord record, GatewayCandidate candidate,
                                      String gatewayUrl, String gatewayKey, String appOrigin,
-                                     List<String> failureLog) {
+                                     String prefetchedJson, List<String> failureLog) {
             if (candidate == null || candidate.url == null || candidate.url.isEmpty()) return false;
             String label = candidate.label == null || candidate.label.isEmpty() ? "servidor" : candidate.label;
             StreamInfo info = "embed".equals(candidate.kind)
@@ -3236,10 +3284,19 @@ public class MainActivity extends BridgeActivity {
                 Log.d("CinenovaVault", "Candidato sin stream utilizable (" + label + "): " + candidate.url);
                 return false;
             }
-            // source.json reutiliza gateway/clave/origen en retry y resume.
+            // source.json reutiliza gateway/clave/origen y los candidatos del reproductor.
             ensureGatewayContext(info, gatewayUrl, gatewayKey, appOrigin);
+            info.prefetchedSources = prefetchedJson == null ? "" : prefetchedJson;
+            info.userAgent = downloadUserAgent(info.userAgent);
             // La extracción tarda: si el usuario pausó o borró mientras tanto, no se descarga.
             if (cascadeStopped(record.itemId)) return false;
+            // Validación del primer segmento: no basta con obtener una URL .m3u8.
+            String probeFailure = new DownloadTask(record, info, this).probeStream(label);
+            if (probeFailure != null) {
+                logFailure(failureLog, label, probeFailure);
+                Log.d("CinenovaVault", "Candidato descartado en la validación (" + label + "): " + probeFailure);
+                return false;
+            }
             if (runCandidateDownload(record, info)) return true;
             DownloadRecord current = findRecord(record.itemId);
             String reason = current == null || current.errorReason == null ? "" : current.errorReason;
@@ -3283,13 +3340,16 @@ public class MainActivity extends BridgeActivity {
         }
 
         /**
-         * Cascada de /v1/sources: recorre hasta 6 candidatos (LAT primero) pasando
-         * automáticamente al siguiente ante HTTP 401/403/404/410, timeout o manifiesto
-         * vacío. Último respaldo: el reproductor /embed del gateway. true solo si
+         * Cascada de candidatos: primero los que ya resolvió el reproductor
+         * (prefetch de web/app.js) y luego la consulta fresca a /v1/sources
+         * (LAT primero, hasta 6 por lista) pasando automáticamente al siguiente
+         * ante HTTP 401/403/404/410, timeout, HTML o primer segmento inválido.
+         * Último respaldo: el reproductor /embed del gateway. true solo si
          * quedó "ready"; si todo falla, marca el detalle concreto del último intento.
          */
         private boolean runSourceCascade(DownloadRecord record, String explicitFilemoon, String primaryUrl,
-                                          String gatewayUrl, String gatewayKey, String appOrigin) {
+                                          String gatewayUrl, String gatewayKey, String appOrigin,
+                                          String prefetchedJson) {
             String itemId = record.itemId;
             String base = normalizeHttpUrl(gatewayUrl);
             if (base.isEmpty()) base = gatewayOrigin();
@@ -3297,24 +3357,27 @@ public class MainActivity extends BridgeActivity {
             if (key.isEmpty()) key = gatewayApiKey();
             String app = normalizeHttpUrl(appOrigin);
             if (app.isEmpty()) app = "https://novapelis.com";
+            List<String> failures = new ArrayList<>();
+            // Candidatos exactos del reproductor: misma lista que usa el player.
+            if (prefetchedJson != null && !prefetchedJson.trim().isEmpty()) {
+                try {
+                    GatewaySources prefetched = parseGatewaySources(
+                        new JSONArray(prefetchedJson.trim()), base, app);
+                    if (!prefetched.ordered.isEmpty()
+                        && runCandidateList(record, prefetched, explicitFilemoon, base, key, app,
+                            prefetchedJson, failures)) {
+                        return true;
+                    }
+                } catch (Exception error) {
+                    Log.d("CinenovaGateway", "Prefetch no usable: " + error.getMessage());
+                }
+            }
+            // Consulta fresca a /v1/sources: respaldo/renovación de la cascada.
             GatewaySources sources = resolveGatewaySources(String.valueOf(record.tmdbId),
                 "tv".equals(record.mediaType), record.season, record.episode, 5000, 6000, base, key, app);
-            List<GatewayCandidate> candidates = new ArrayList<>(sources.ordered);
-            String filemoon = explicitFilemoon == null ? "" : explicitFilemoon.trim();
-            if (filemoon.isEmpty() && sources.filemoon != null) filemoon = sources.filemoon;
-            if (isFilemoonUrl(filemoon)) candidates.add(embedGatewayCandidate(filemoon));
-            List<String> failures = new ArrayList<>();
-            Set<String> seen = new HashSet<>();
-            int tried = 0;
-            for (GatewayCandidate candidate : candidates) {
-                if (cascadeStopped(itemId)) return false;
-                if (!seen.add(candidate.url)) continue;
-                if (tried >= 6) break;
-                tried += 1;
-                if (tryCandidate(record, candidate, base, key, app, failures)) return true;
-            }
+            if (runCandidateList(record, sources, explicitFilemoon, base, key, app, "", failures)) return true;
             if (!cascadeStopped(itemId) && isHttpUrl(primaryUrl)
-                && tryCandidate(record, embedGatewayCandidate(primaryUrl), base, key, app, failures)) return true;
+                && tryCandidate(record, embedGatewayCandidate(primaryUrl), base, key, app, "", failures)) return true;
             if (cascadeStopped(itemId)) return false;
             DownloadRecord current = findRecord(itemId);
             if (current == null) return false;
@@ -3329,6 +3392,29 @@ public class MainActivity extends BridgeActivity {
             if (detail.length() > 300) detail = detail.substring(0, 297) + "...";
             Log.d("CinenovaVault", "Cascada agotada para " + itemId + ": " + detail);
             markError(current, detail);
+            return false;
+        }
+
+        /** Recorre los candidatos (LAT primero, máx. 6) hasta que uno entregue video real. */
+        private boolean runCandidateList(DownloadRecord record, GatewaySources sources,
+                                          String explicitFilemoon, String gatewayUrl, String gatewayKey,
+                                          String appOrigin, String prefetchedJson, List<String> failureLog) {
+            List<GatewayCandidate> candidates = new ArrayList<>(sources.ordered);
+            String filemoon = explicitFilemoon == null ? "" : explicitFilemoon.trim();
+            if (filemoon.isEmpty() && sources.filemoon != null) filemoon = sources.filemoon;
+            if (isFilemoonUrl(filemoon)) candidates.add(embedGatewayCandidate(filemoon));
+            String prefetched = prefetchedJson == null ? "" : prefetchedJson;
+            Set<String> seen = new HashSet<>();
+            int tried = 0;
+            for (GatewayCandidate candidate : candidates) {
+                if (cascadeStopped(record.itemId)) return false;
+                if (!seen.add(candidate.url)) continue;
+                if (tried >= 6) break;
+                tried += 1;
+                if (tryCandidate(record, candidate, gatewayUrl, gatewayKey, appOrigin, prefetched, failureLog)) {
+                    return true;
+                }
+            }
             return false;
         }
 
@@ -3348,6 +3434,17 @@ public class MainActivity extends BridgeActivity {
                 final String gatewayUrl = normalizeHttpUrl(metadata.optString("gatewayUrl", ""));
                 final String gatewayKey = metadata.optString("gatewayKey", "").trim();
                 final String appOrigin = normalizeHttpUrl(metadata.optString("appOrigin", ""));
+                // User-Agent real del WebView que envía web/app.js para esta descarga.
+                final String payloadUserAgent = metadata.optString("userAgent", "").trim();
+                if (!payloadUserAgent.isEmpty()) mobileDownloadUserAgent = payloadUserAgent;
+                // Candidatos que ya resolvió el reproductor: la bóveda usa la misma
+                // lista; la consulta fresca a /v1/sources queda como respaldo/renovación.
+                String prefetchedRaw = "";
+                JSONArray prefetchedSources = metadata.optJSONArray("prefetchedSources");
+                if (prefetchedSources != null && prefetchedSources.length() > 0) {
+                    prefetchedRaw = prefetchedSources.toString();
+                }
+                final String prefetchedJson = prefetchedRaw;
                 if (tmdbId <= 0) return result(false, "invalid_metadata");
                 StatFs stats = new StatFs(getFilesDir().getPath());
                 if (stats.getAvailableBytes() < VAULT_MIN_FREE_BYTES) {
@@ -3393,10 +3490,10 @@ public class MainActivity extends BridgeActivity {
                 // o sin releaseToken resolviendo el stream por /v1/sources.
                 final String primaryUrl = embedUrl == null ? "" : embedUrl.trim();
                 executor.execute(() -> {
-                    // Cascada completa de /v1/sources (LAT primero, hasta 6 candidatos):
-                    // un HTTP 403 ya no aborta y marca el detalle del último intento.
+                    // Cascada completa (LAT primero, hasta 6 candidatos): primero el
+                    // prefetch del reproductor y luego /v1/sources fresco de respaldo.
                     if (runSourceCascade(pending, explicitFilemoon, primaryUrl,
-                        gatewayUrl, gatewayKey, appOrigin)) return;
+                        gatewayUrl, gatewayKey, appOrigin, prefetchedJson)) return;
                     DownloadRecord current = findRecord(itemId);
                     if (current == null || "paused".equals(current.status) || "error".equals(current.status)) return;
                     markError(current, "No se encontró un enlace descargable en los servidores");
@@ -3450,6 +3547,10 @@ public class MainActivity extends BridgeActivity {
                 if (!contextKey.isEmpty()) info.gatewayKey = contextKey;
                 String contextApp = normalizeHttpUrl(context.optString("appOrigin", ""));
                 if (!contextApp.isEmpty()) info.appOrigin = contextApp;
+                String contextAgent = context.optString("userAgent", "").trim();
+                if (!contextAgent.isEmpty()) mobileDownloadUserAgent = contextAgent;
+                // Descargas viejas traían el UA fijo desactualizado: se normaliza al real.
+                info.userAgent = downloadUserAgent(info.userAgent);
                 record.status = "downloading";
                 record.errorReason = "";
                 syncRecord(record);
@@ -3483,6 +3584,8 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {
                 // Contexto ausente o inválido: se usan las de source.json/config local.
             }
+            String contextAgent = context.optString("userAgent", "").trim();
+            if (!contextAgent.isEmpty()) mobileDownloadUserAgent = contextAgent;
             final File sourceFile = new File(new File(vaultDir, itemId), "source.json");
             String reason = record.errorReason == null ? "" : record.errorReason;
             boolean staleLink = reason.contains("403") || reason.contains("401")
@@ -3509,6 +3612,8 @@ public class MainActivity extends BridgeActivity {
                 context.optString("gatewayKey", "").trim(),
                 normalizeHttpUrl(context.optString("appOrigin", ""))
             };
+            // source.json conserva los candidatos del reproductor para la cascada.
+            final String[] storedPrefetched = {""};
             executor.execute(() -> {
                 if (cascadeStopped(itemId)) return;
                 if (sourceFile.exists()) {
@@ -3517,6 +3622,8 @@ public class MainActivity extends BridgeActivity {
                         if (storedGateway[0].isEmpty()) storedGateway[0] = info.gatewayUrl == null ? "" : info.gatewayUrl;
                         if (storedGateway[1].isEmpty()) storedGateway[1] = info.gatewayKey == null ? "" : info.gatewayKey;
                         if (storedGateway[2].isEmpty()) storedGateway[2] = info.appOrigin == null ? "" : info.appOrigin;
+                        storedPrefetched[0] = info.prefetchedSources == null ? "" : info.prefetchedSources;
+                        info.userAgent = downloadUserAgent(info.userAgent);
                         if (cascadeStopped(itemId)) return;
                         if (runCandidateDownload(pending, info)) return;
                         Log.d("CinenovaVault", "Reintento con source.json falló; se resuelve de nuevo");
@@ -3525,7 +3632,8 @@ public class MainActivity extends BridgeActivity {
                         try { sourceFile.delete(); } catch (Exception ignored) {}
                     }
                 }
-                if (runSourceCascade(pending, "", "", storedGateway[0], storedGateway[1], storedGateway[2])) return;
+                if (runSourceCascade(pending, "", "", storedGateway[0], storedGateway[1],
+                    storedGateway[2], storedPrefetched[0])) return;
                 DownloadRecord current = findRecord(itemId);
                 if (current == null || "paused".equals(current.status) || "error".equals(current.status)) return;
                 markError(current, "No se encontró un enlace descargable en los servidores");
@@ -3838,8 +3946,33 @@ public class MainActivity extends BridgeActivity {
          * Cabeceras reales de Chrome móvil (nunca Dalvik) + redirecciones manuales
          * 301/302/303/307/308 (hasta 6 saltos) conservando User-Agent y Referer en
          * cada salto y guardando todo Set-Cookie recibido para los siguientes.
+         * Muchos CDNs HLS aceptan Referer pero rechazan Origin en descargas directas:
+         * ante 403 en un GET de video (.m3u8/.ts/.m4s/.mp4) se reintenta la misma
+         * URL sin la cabecera Origin, conservando Referer, User-Agent y Cookie.
          */
         private HttpURLConnection openConnection(String targetUrl, String range) throws IOException {
+            HttpURLConnection link = openConnectionOnce(targetUrl, range, true);
+            int code = link.getResponseCode();
+            if (code == 403 && info.origin != null && !info.origin.isEmpty() && isVideoMediaUrl(targetUrl)) {
+                try { link.disconnect(); } catch (Exception ignored) {}
+                if (connection == link) connection = null;
+                Log.d("CinenovaVault", "HTTP 403 con Origin: reintento sin Origin → " + targetUrl);
+                link = openConnectionOnce(targetUrl, range, false);
+            }
+            return link;
+        }
+
+        /** URL de CDN de video (.m3u8/.ts/.m4s/.mp4) para la tolerancia de Origin. */
+        private static boolean isVideoMediaUrl(String url) {
+            String path = url == null ? "" : url.toLowerCase(Locale.ROOT);
+            int queryAt = path.indexOf('?');
+            if (queryAt >= 0) path = path.substring(0, queryAt);
+            return path.contains(".m3u8") || path.contains(".ts")
+                || path.contains(".m4s") || path.contains(".mp4");
+        }
+
+        private HttpURLConnection openConnectionOnce(String targetUrl, String range, boolean withOrigin)
+                throws IOException {
             String current = targetUrl;
             for (int hop = 0; hop < 6; hop += 1) {
                 HttpURLConnection link = (HttpURLConnection) new URL(current).openConnection();
@@ -3847,7 +3980,7 @@ public class MainActivity extends BridgeActivity {
                 link.setReadTimeout(20000);
                 link.setInstanceFollowRedirects(false);
                 link.setRequestProperty("User-Agent", info.userAgent == null || info.userAgent.isEmpty()
-                    ? VAULT_USER_AGENT : info.userAgent);
+                    ? vaultUserAgent() : info.userAgent);
                 link.setRequestProperty("Accept", "*/*");
                 link.setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8");
                 // El respaldo /p/hls del gateway exige la clave activa de la descarga.
@@ -3862,7 +3995,9 @@ public class MainActivity extends BridgeActivity {
                 String referer = info.referer == null ? "" : info.referer.trim();
                 if (referer.isEmpty()) referer = liveOriginOf(current);
                 if (!referer.isEmpty()) link.setRequestProperty("Referer", referer);
-                if (info.origin != null && !info.origin.isEmpty()) link.setRequestProperty("Origin", info.origin);
+                if (withOrigin && info.origin != null && !info.origin.isEmpty()) {
+                    link.setRequestProperty("Origin", info.origin);
+                }
                 String cookie = mergedCookies(info.cookie, cookieForUrl(current));
                 if (!cookie.isEmpty()) link.setRequestProperty("Cookie", cookie);
                 if (range != null && !range.isEmpty()) link.setRequestProperty("Range", range);
@@ -4110,33 +4245,7 @@ public class MainActivity extends BridgeActivity {
             Log.d("CinenovaVault", "Descargando HLS (" + (embedded ? "manifiesto Blob" : "playlist HTTP") + "): " + info.url);
             owner.emitProgress(record, "downloading", "downloading");
             if (playlist.contains("#EXT-X-STREAM-INF")) {
-                String[] lines = playlist.split("\\r?\\n");
-                String variant = null;
-                long bestScore = -1;
-                for (int position = 0; position < lines.length; position += 1) {
-                    String info = lines[position].trim();
-                    if (!info.startsWith("#EXT-X-STREAM-INF")) continue;
-                    String candidate = null;
-                    for (int next = position + 1; next < lines.length; next += 1) {
-                        String possible = lines[next].trim();
-                        if (!possible.isEmpty() && !possible.startsWith("#")) { candidate = possible; break; }
-                    }
-                    if (candidate == null) continue;
-                    long bandwidth = 0;
-                    Matcher bandwidthMatch = Pattern.compile("BANDWIDTH=(\\d+)").matcher(info);
-                    if (bandwidthMatch.find()) {
-                        try { bandwidth = Long.parseLong(bandwidthMatch.group(1)); } catch (Exception ignored) {}
-                    }
-                    long area = 0;
-                    Matcher resolutionMatch = Pattern.compile("RESOLUTION=(\\d+)x(\\d+)").matcher(info);
-                    if (resolutionMatch.find()) {
-                        try {
-                            area = Long.parseLong(resolutionMatch.group(1)) * Long.parseLong(resolutionMatch.group(2));
-                        } catch (Exception ignored) {}
-                    }
-                    long score = bandwidth * 10 + area;
-                    if (score > bestScore) { bestScore = score; variant = resolve(baseUrl, candidate); }
-                }
+                String variant = bestHlsVariant(playlist, baseUrl);
                 if (variant != null && !variant.equals(baseUrl)) {
                     baseUrl = variant;
                     playlist = fetchText(variant);
@@ -4288,6 +4397,125 @@ public class MainActivity extends BridgeActivity {
                 Log.d("CinenovaVault", "Segmento con HTML en vez de video: " + url);
                 throw new IOException("El servidor devolvió una página de error");
             }
+        }
+
+        /**
+         * Mejor variante #EXT-X-STREAM-INF del master (BANDWIDTH×10 + resolución);
+         * null si el playlist no trae variantes.
+         */
+        private static String bestHlsVariant(String playlist, String baseUrl) {
+            if (!playlist.contains("#EXT-X-STREAM-INF")) return null;
+            String[] lines = playlist.split("\\r?\\n");
+            String variant = null;
+            long bestScore = -1;
+            for (int position = 0; position < lines.length; position += 1) {
+                String info = lines[position].trim();
+                if (!info.startsWith("#EXT-X-STREAM-INF")) continue;
+                String candidate = null;
+                for (int next = position + 1; next < lines.length; next += 1) {
+                    String possible = lines[next].trim();
+                    if (!possible.isEmpty() && !possible.startsWith("#")) { candidate = possible; break; }
+                }
+                if (candidate == null) continue;
+                long bandwidth = 0;
+                Matcher bandwidthMatch = Pattern.compile("BANDWIDTH=(\\d+)").matcher(info);
+                if (bandwidthMatch.find()) {
+                    try { bandwidth = Long.parseLong(bandwidthMatch.group(1)); } catch (Exception ignored) {}
+                }
+                long area = 0;
+                Matcher resolutionMatch = Pattern.compile("RESOLUTION=(\\d+)x(\\d+)").matcher(info);
+                if (resolutionMatch.find()) {
+                    try {
+                        area = Long.parseLong(resolutionMatch.group(1)) * Long.parseLong(resolutionMatch.group(2));
+                    } catch (Exception ignored) {}
+                }
+                long score = bandwidth * 10 + area;
+                if (score > bestScore) { bestScore = score; variant = resolve(baseUrl, candidate); }
+            }
+            return variant;
+        }
+
+        /** Primer segmento del media playlist (sin comentarios ni etiquetas). */
+        private static String firstMediaLine(String playlist) {
+            for (String raw : playlist.split("\\r?\\n")) {
+                String line = raw.trim();
+                if (!line.isEmpty() && !line.startsWith("#")) return line;
+            }
+            return null;
+        }
+
+        /**
+         * Validación del candidato dentro de su mismo intento: descarga el Master
+         * Playlist, resuelve la variante (#EXT-X-STREAM-INF) y comprueba que el
+         * primer segmento (seg_00000) llegue con HTTP 200/206, >512 bytes y sin
+         * HTML. null = servidor válido; si no, "HTTP 403 · Vimeos (segmento)".
+         */
+        String probeStream(String label) {
+            String[] stage = {"master"};
+            try {
+                if ("m3u8".equals(info.streamType)) {
+                    probeHlsFirstSegment(stage);
+                } else {
+                    stage[0] = "archivo";
+                    probeMp4File();
+                }
+                return null;
+            } catch (IOException error) {
+                return probeDetail(error, label, stage[0]);
+            } finally {
+                closeInput();
+            }
+        }
+
+        private void probeHlsFirstSegment(String[] stage) throws IOException {
+            String playlist = info.manifestText != null && !info.manifestText.isEmpty()
+                ? info.manifestText : fetchText(info.url);
+            if (!playlist.contains("#EXTM3U")) {
+                throw new IOException("Respuesta sin playlist HLS");
+            }
+            String baseUrl = info.url;
+            if (!info.autoSegments) {
+                String variant = bestHlsVariant(playlist, baseUrl);
+                if (variant != null && !variant.equals(baseUrl)) {
+                    stage[0] = "variante";
+                    playlist = fetchText(variant);
+                    if (!playlist.contains("#EXTM3U")) {
+                        throw new IOException("Variante sin playlist HLS");
+                    }
+                    baseUrl = variant;
+                }
+            }
+            stage[0] = "segmento";
+            String url = info.autoSegments
+                ? (info.segmentUrl == null || info.segmentUrl.isEmpty() ? info.url : info.segmentUrl)
+                : firstMediaLine(playlist);
+            if (url == null || url.isEmpty()) throw new IOException("Playlist HLS sin segmentos");
+            if (!info.autoSegments) url = resolve(baseUrl, url);
+            requireValidSegment(fetchBytes(url), url);
+        }
+
+        private void probeMp4File() throws IOException {
+            HttpURLConnection link = openConnection(info.url, "bytes=0-1023");
+            connection = link;
+            int code;
+            try {
+                code = link.getResponseCode();
+                if (code != 200 && code != 206) throw httpFailure(code);
+                String type = link.getContentType() == null ? "" : link.getContentType().toLowerCase(Locale.ROOT);
+                if (type.contains("text/html")) throw new IOException("Página HTML en vez de video");
+            } finally {
+                try { link.disconnect(); } catch (Exception ignored) {}
+                if (connection == link) connection = null;
+            }
+        }
+
+        /** Detalle del fallo con servidor y etapa: "HTTP 403 · Vimeos (segmento)". */
+        private static String probeDetail(IOException error, String label, String stage) {
+            String reason = error.getMessage() == null ? "" : error.getMessage().trim();
+            if (reason.isEmpty()) reason = "error de red";
+            if (error instanceof LinkExpiredException) reason = reason.replace(" (token vencido)", "");
+            if (reason.contains("·")) return reason;
+            return reason + " · " + label + " (" + stage + ")";
         }
 
         /**

@@ -252,7 +252,10 @@ function remainingText(expiresAt){
   return `Disponible por ${hours}h ${minutes}m`;
 }
 function downloadErrorText(reason){
-  const text = String(reason || "");
+  const text = String(reason || "").trim();
+  // El detalle ya trae servidor y etapa (ej. "HTTP 403 · Vimeos (segmento)"):
+  // se conserva tal cual, nunca se resume bajo un texto genérico.
+  if (/HTTP\s*\d{3}/.test(text) || text.includes("·") || text.startsWith("Falló:")) return text.slice(0, 120);
   const known = {
     stream_unavailable:"No se pudo obtener el video",
     source_write_failed:"No se pudo guardar el video",
@@ -379,7 +382,12 @@ function downloadAppOrigin(){
 function getVideoGatewayHeaders(){ return { accept: "application/json", "x-api-key": String(GATEWAY_API_KEY || "") }; }
 /** Credenciales activas que viajan a la bóveda con iniciar/reintentar/reanudar. */
 function downloadGatewayContext(){
-  return { gatewayUrl: activeGatewayBaseUrl(), gatewayKey: getVideoGatewayHeaders()["x-api-key"], appOrigin: downloadAppOrigin() };
+  return {
+    gatewayUrl: activeGatewayBaseUrl(),
+    gatewayKey: getVideoGatewayHeaders()["x-api-key"],
+    appOrigin: downloadAppOrigin(),
+    userAgent: String(navigator.userAgent || "")
+  };
 }
 async function startOfflineDownload(meta){
   if (!canUseOfflineDownloads()) return;
@@ -403,8 +411,12 @@ async function startOfflineDownload(meta){
     const payload = {
       itemId: meta.itemId || "", tmdbId, mediaType, season, episode,
       title: String(meta.title || ""), posterPath: String(meta.posterPath || ""),
+      // downloadGatewayContext() ya incluye el UA real del WebView; la bóveda
+      // descarga con la misma resolución del reproductor y /v1/sources de respaldo.
       ...downloadGatewayContext()
     };
+    const prefetched = cachedGatewaySources(mediaType, tmdbId, season, episode);
+    if (prefetched) payload.prefetchedSources = prefetched;
     const result = vaultResult(vaultCall("startDownload", JSON.stringify(payload), downloadUrl));
     if (!result.ok){
       toast(result.reason === "duplicate" ? "Este título ya está en Descargas"
@@ -1785,6 +1797,18 @@ function gatewaySourcesUrl(type, id, season, episode){
     ? `${base}/v1/sources/tv/${numericId}/${Number(season) || 1}/${Number(episode) || 1}`
     : `${base}/v1/sources/movie/${numericId}`;
 }
+/** Últimos candidatos crudos de /v1/sources por título: los reutiliza la descarga. */
+const GATEWAY_SOURCES_CACHE = new Map();
+function gatewaySourcesCacheKey(type, id, season, episode){
+  const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
+  if (!numericId) return "";
+  return `${type}:${numericId}:${Number(season) || 1}:${Number(episode) || 1}`;
+}
+function cachedGatewaySources(type, id, season, episode){
+  const key = gatewaySourcesCacheKey(type, id, season, episode);
+  const cached = key ? GATEWAY_SOURCES_CACHE.get(key) : null;
+  return Array.isArray(cached) && cached.length ? cached : null;
+}
 async function fetchGatewaySources(type, id, season, episode){
   const url = gatewaySourcesUrl(type, id, season, episode);
   if (!url) return [];
@@ -1798,6 +1822,10 @@ async function fetchGatewaySources(type, id, season, episode){
     if (!res.ok) return [];
     const data = await res.json();
     const list = Array.isArray(data?.candidates) ? data.candidates : Array.isArray(data?.sources) ? data.sources : [];
+    // Se guardan sin filtrar: la bóveda móvil recibe exactamente los mismos
+    // candidatos que usa el reproductor (consulta fresca de respaldo en Java).
+    const cacheKey = gatewaySourcesCacheKey(type, id, season, episode);
+    if (cacheKey && list.length) GATEWAY_SOURCES_CACHE.set(cacheKey, list);
     return list.filter(item => item && (item.directUrl || item.url)
       && ["hls", "mp4", "embed"].includes(String(item.kind || "").toLowerCase()));
   }catch(e){ return []; }

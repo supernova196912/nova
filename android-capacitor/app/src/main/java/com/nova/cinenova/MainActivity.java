@@ -1204,7 +1204,10 @@ public class MainActivity extends BridgeActivity {
             return running && serverSocket != null;
         }
 
-        /** Registra la sesión y devuelve http://127.0.0.1:<puerto>/live/<id>/master.m3u8 (o /video.mp4). */
+        /** Registra la sesión y devuelve http://127.0.0.1:<puerto>/live/<id>/master.m3u8 (o /video.mp4).
+         *  El objetivo viaja tal cual: los parámetros ya codificados de /p/hls o
+         *  /m/comx jamás se recodifican ni decodifican (solo el envoltorio u= del
+         *  propio proxy se codifica en proxied() y se decodifica en queryParam()). */
         String registerProxyStream(String targetUrl, String referer, String origin,
                                   String userAgent, String cookie, String streamType) {
             if (serverSocket == null) return "";
@@ -1443,10 +1446,18 @@ public class MainActivity extends BridgeActivity {
         }
 
         private void applyHeaders(HttpURLConnection link, ProxySession session, String range) {
-            link.setRequestProperty("User-Agent",
-                session.userAgent == null || session.userAgent.isEmpty() ? VAULT_USER_AGENT : session.userAgent);
+            // UA limpio (sin "; wv"): el que trae la sesión, el real del WebView
+            // (webUserAgent) si viene vacío y, de último respaldo, el fijo de la bóveda.
+            String agent = session.userAgent == null ? "" : session.userAgent.trim();
+            if (agent.isEmpty()) agent = webUserAgent == null ? "" : webUserAgent.trim();
+            if (agent.isEmpty()) agent = VAULT_USER_AGENT;
+            link.setRequestProperty("User-Agent", agent);
             if (session.referer != null && !session.referer.isEmpty()) link.setRequestProperty("Referer", session.referer);
-            if (session.origin != null && !session.origin.isEmpty()) link.setRequestProperty("Origin", session.origin);
+            // Origin por defecto de la Web: el gateway y los CDNs ven novapelis.com,
+            // exactamente como cuando el reproductor corre en el navegador.
+            String origin = session.origin == null ? "" : session.origin.trim();
+            if (origin.isEmpty()) origin = "https://novapelis.com";
+            link.setRequestProperty("Origin", origin);
             String cookie = session.cookie == null ? "" : session.cookie;
             if (cookie.isEmpty()) cookie = cookieForUrl(session.targetUrl);
             if (!cookie.isEmpty()) link.setRequestProperty("Cookie", cookie);

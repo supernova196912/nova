@@ -208,6 +208,9 @@ function gatewayEmbedSrc(type, id, season, episode, backdropPath){
 async function applyGatewayConfig(data = {}){
   VIDEO_GATEWAY_URL = normalizeGatewayUrl(data.videoGatewayUrl ?? VIDEO_GATEWAY_DEFAULT);
   const override = gatewayUrlOverride(); if (override) VIDEO_GATEWAY_URL = override;
+  // Misma clave que MainActivity (loadConfiguredApiHost): videoGatewayApiKey → apiKey → dev-key.
+  const configKey = String(data.videoGatewayApiKey ?? data.apiKey ?? "").trim();
+  if (configKey) GATEWAY_API_KEY = configKey;
   let remoteUrl = normalizeGatewayUrl(data.remoteConfigUrl || data.videoGatewayConfigUrl);
   if (!remoteUrl){ try { remoteUrl = normalizeGatewayUrl(localStorage.getItem(REMOTE_GATEWAY_CONFIG_KEY)); } catch(e) {} }
   if (remoteUrl){
@@ -1799,11 +1802,10 @@ function removeAppPlayerOverlays(){
 }
 /* ===== RESOLUCIÓN NATIVA DE STREAMS (APP: TV Y MÓVIL) ===== */
 // Misma clave de respaldo que usa MainActivity cuando app-config.json no trae una.
-const GATEWAY_API_KEY = "cinenova-dev-key";
-let nativeEmbedRequest = null;
-let nativeEmbedSeq = 0;
+let GATEWAY_API_KEY = "cinenova-dev-key";
 function gatewaySourcesUrl(type, id, season, episode){
-  const base = VIDEO_GATEWAY_URL.replace(/\/+$/, "");
+  // Base del gateway con el mismo respaldo que la Web (activeGatewayBaseUrl).
+  const base = activeGatewayBaseUrl();
   const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
   if (!base || !numericId) return "";
   return type === "tv"
@@ -1839,8 +1841,10 @@ async function fetchGatewaySources(type, id, season, episode){
     // candidatos que usa el reproductor (consulta fresca de respaldo en Java).
     const cacheKey = gatewaySourcesCacheKey(type, id, season, episode);
     if (cacheKey && list.length) GATEWAY_SOURCES_CACHE.set(cacheKey, list);
-    return list.filter(item => item && (item.directUrl || item.url)
-      && ["hls", "mp4", "embed"].includes(String(item.kind || "").toLowerCase()));
+    // Sin filtrar ni descartar: el reproductor prueba cada candidato tal cual lo
+    // devuelve el gateway (mismo orden y prioridad que la Web); solo se caen los
+    // que no traen ninguna URL jugable.
+    return list.filter(item => item && (item.directUrl || item.url));
   }catch(e){ return []; }
   finally{ clearTimeout(timer); }
 }
@@ -1878,109 +1882,30 @@ function candidateRefererOf(candidate){
   const headers = candidate?.headers || {};
   return String(candidate?.referer || headers.Referer || headers.referer || "").trim();
 }
-function setNativeLoaderText(loader, text){
-  if (!loader) return;
-  const label = loader.querySelector("span");
-  if (label) label.textContent = text;
-  clearTimeout(loader._fallbackTimer);
+function candidateOriginOf(candidate){
+  const headers = candidate?.headers || {};
+  return String(candidate?.origin || headers.Origin || headers.origin || "").trim();
 }
-function mountNativeDirectStream(state, streamUrl, streamType, streamReferer){
-  if (!state?.frame?.isConnected) return;
-  const url = new URL(state.playerURL.href, location.href);
-  url.searchParams.delete("candidateId");
-  url.searchParams.set("directStream", String(streamUrl || ""));
-  url.searchParams.set("streamType", String(streamType || "hls"));
-  url.searchParams.set("streamReferer", String(streamReferer || ""));
-  state.frame.src = url.href;
-}
-function cancelNativeEmbedRequest(){
-  const state = nativeEmbedRequest;
-  if (!state) return;
-  const pendingId = state.pendingId;
-  state.done = true;
+// Reproducción en vivo (Ruta A): ya no existe la vía del WebView oculto 1×1.
+// Estos callbacks solo quedan como red de seguridad ante una respuesta tardía
+// del extractor de Java: el stream se reproduce en el reproductor propio.
+window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType) => {
+  const state = tvPlayer;
+  if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
-  nativeEmbedRequest = null;
-  if (pendingId){ try { window.CinenovaVault?.cancelEmbedExtract?.(pendingId); } catch(e){} }
-}
-async function resolveNativeAppStream(playerURL, player, frame, loader, context){
-  cancelNativeEmbedRequest();
-  const reqBase = `emb-${Date.now().toString(36)}-${++nativeEmbedSeq}`;
-  const candidates = sortCandidatesByLanguage(
-    await fetchGatewaySources(context.type, context.id, context.season, context.episode));
-  // El usuario pudo cerrar el reproductor mientras se consultaban las fuentes.
-  if (!frame.isConnected || !player.isConnected) return;
-  if (!candidates.length){
-    frame.src = playerURL.href;
-    return;
-  }
-  nativeEmbedRequest = { reqBase, candidates, index: -1, player, frame, loader, playerURL, pendingId: "", done: false };
-  tryNextNativeCandidate();
-}
-function tryNextNativeCandidate(){
-  const state = nativeEmbedRequest;
-  if (!state || state.done) return;
-  state.index += 1;
-  const candidate = state.candidates[state.index];
-  if (!candidate){
-    // Todos los candidatos fallaron: el gateway decide el servidor como siempre.
-    state.done = true;
-    nativeEmbedRequest = null;
-    state.frame.src = state.playerURL.href;
-    return;
-  }
-  const kind = String(candidate.kind || "").toLowerCase();
-  if (kind === "hls" || kind === "mp4"){
-    const url = absoluteGatewayStreamUrl(candidate.url);
-    if (url){
-      state.done = true;
-      nativeEmbedRequest = null;
-      mountNativeDirectStream(state, url, kind, candidateRefererOf(candidate));
-    } else tryNextNativeCandidate();
-    return;
-  }
-  const embedUrl = directEmbedUrlOf(candidate);
-  if (!embedUrl){ tryNextNativeCandidate(); return; }
-  const reqId = `${state.reqBase}-${state.index}`;
-  state.pendingId = reqId;
-  const extractor = window.CinenovaVault?.extractEmbedStream;
-  if (typeof extractor !== "function"){ state.pendingId = ""; tryNextNativeCandidate(); return; }
-  try { extractor.call(window.CinenovaVault, reqId, embedUrl, candidateRefererOf(candidate)); }
-  catch(e){ state.pendingId = ""; tryNextNativeCandidate(); }
-}
-window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType, finalRefererUrl) => {
-  // Reproductor TV propio: el stream llega ya envuelto en el proxy local.
-  if (tvPlayer && requestId === tvPlayer.pendingId){
-    const state = tvPlayer;
-    state.pendingId = "";
-    const url = String(streamUrl || "").trim();
-    if (!/^https?:\/\//i.test(url)){ tvNextCandidate(); return; }
-    tvStartVideo(url, String(streamType || "").toLowerCase() === "mp4" ? "mp4" : "m3u8");
-    return;
-  }
-  const state = nativeEmbedRequest;
-  if (!state || state.done || requestId !== state.pendingId) return;
   const url = String(streamUrl || "").trim();
-  if (!/^https?:\/\//i.test(url)){ tryNextNativeCandidate(); return; }
-  state.done = true;
-  state.pendingId = "";
-  nativeEmbedRequest = null;
-  mountNativeDirectStream(state, url, streamType || "m3u8", finalRefererUrl || "");
+  if (!/^https?:\/\//i.test(url)){ tvNextCandidate(); return; }
+  tvStartVideo(url, String(streamType || "").toLowerCase() === "mp4" ? "mp4" : "m3u8");
 };
 window.__onCinenovaEmbedFailed = requestId => {
-  if (tvPlayer && requestId === tvPlayer.pendingId){
-    tvPlayer.pendingId = "";
-    tvNextCandidate();
-    return;
-  }
-  const state = nativeEmbedRequest;
-  if (!state || state.done || requestId !== state.pendingId) return;
+  const state = tvPlayer;
+  if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
-  tryNextNativeCandidate();
+  tvNextCandidate();
 };
 
 /* ===== REPRODUCTOR TV NATIVO (Android TV: overlay propio, sin iframes) ===== */
 let tvPlayer = null;
-let tvPlayerSeq = 0;
 let tvPlayerMountSeq = 0;
 const tvPlayerSeekGesture = { key: "", at: 0 };
 window.cinenovaTvPlayerActive = false;
@@ -2011,6 +1936,11 @@ function buildTvPlayerOverlay(title){
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "Servidores disponibles");
   menu.hidden = true;
+  // Celular: franja superior invisible sobre el iframe del embed; un toque
+  // alterna la barra propia (Servidor/Idioma/← Salir).
+  const edgeTop = document.createElement("div");
+  edgeTop.id = "tvPlayerEdgeTop";
+  edgeTop.setAttribute("aria-hidden", "true");
   const bottomBar = document.createElement("div");
   bottomBar.id = "tvPlayerBottomBar";
   bottomBar.innerHTML = `
@@ -2025,8 +1955,8 @@ function buildTvPlayerOverlay(title){
       <button type="button" id="tvPlCc" aria-label="Subtítulos" hidden>CC</button>
     </div>`;
   $("#tvPlTitle", topBar).textContent = String(title || "");
-  overlay.append(video, spinner, topBar, menu, bottomBar);
-  return { overlay, video, spinner, topBar, menu, bottomBar };
+  overlay.append(video, spinner, edgeTop, topBar, menu, bottomBar);
+  return { overlay, video, spinner, edgeTop, topBar, menu, bottomBar };
 }
 
 /** Fuerza al compositor de Android WebView a recalcular el encuadre exacto del
@@ -2132,7 +2062,8 @@ function tvArmTopBar(delay){
   state.topTimer = setTimeout(() => {
     const live = tvPlayer;
     if (!live || live.menuOpen) return;
-    if (live.video.paused && !live.video.ended) return;
+    // Con un embed montado no hay <video> que pause: la barra se auto-oculta igual.
+    if (!live.embed && live.video.paused && !live.video.ended) return;
     tvHideTopBar();
   }, delay || 4000);
 }
@@ -2164,6 +2095,8 @@ function tvToggleTouchBars(){
     return;
   }
   tvShowTopBar();
+  // Embed a pantalla completa: los controles del <video> no aplican; solo barra superior.
+  if (state.embed) return;
   tvShowBottomBar(4000);
 }
 
@@ -2369,6 +2302,7 @@ function tvPlayerError(message){
   const state = tvPlayer;
   if (!state) return;
   tvDestroyHlsOf(state);
+  tvRemoveEmbedFrame(state);
   state.error = true;
   tvSetSpinner(message || "No se pudo reproducir este título.");
   tvShowTopBar("exit");
@@ -2391,18 +2325,47 @@ function tvResyncStream(manual){
   return true;
 }
 
-function tvStartVideo(url, kind){
+/** Respaldo automático del stream directo: LocalStreamProxy solo cuando la
+ *  carga directa en Hls.js/<video> falla por red/CORS (misma velocidad que la Web). */
+function tvProxyFallbackUrl(direct){
+  const url = String(direct?.url || "").trim();
+  if (!/^https?:\/\//i.test(url)) return "";
+  try {
+    return String(window.CinenovaVault?.createLocalStreamUrl?.(
+      url,
+      String(direct.referer || ""),
+      String(direct.origin || ""),
+      "", "",
+      direct.kind === "mp4" ? "mp4" : "hls"
+    ) || "");
+  } catch(e){ return ""; }
+}
+/** Reintenta el candidato actual envuelto en el proxy local (un solo intento). */
+function tvRetryViaProxy(state, mountKind){
+  if (!state || !state.direct || state.proxied) return false;
+  const local = tvProxyFallbackUrl(state.direct);
+  if (!local) return false;
+  state.proxied = true;
+  tvStartVideo(local, mountKind, { proxied: true, direct: state.direct, statusText: "Reintentando…" });
+  return true;
+}
+
+function tvStartVideo(url, kind, opts = {}){
   const state = tvPlayer;
   if (!state) return;
   const video = state.video;
   const mount = ++tvPlayerMountSeq;
   state.mount = mount;
   state.error = false;
+  // Embed fuera: el <video> vuelve a ocupar la pantalla.
+  tvRemoveEmbedFrame(state);
+  state.direct = opts.direct || null;
+  state.proxied = Boolean(opts.proxied);
   tvDestroyHlsOf(state);
   tvCancelPendingSeek(state);
   clearTimeout(state.seekSpinnerTimer);
   try { video.pause(); } catch(e){}
-  tvSetSpinner(state.firstPlay ? "Cargando película…" : "Cambiando servidor…");
+  tvSetSpinner(opts.statusText || (state.firstPlay ? "Cargando película…" : "Cambiando servidor…"));
   state.firstPlay = false;
   if (kind === "mp4" || !(window.Hls && window.Hls.isSupported())){
     video.src = url;
@@ -2411,7 +2374,8 @@ function tvStartVideo(url, kind){
     try { video.play().catch(() => {}); } catch(e){}
     return;
   }
-  // HLS siempre con Hls.js y búfer amplio; el proxy local evita CORS/Referer.
+  // HLS siempre con Hls.js y búfer amplio: la red nativa de Chromium va primero
+  // (igual que la Web); el proxy local queda como respaldo por CORS/Referer.
   // Tolerancia alta de reintentos/timeouts para saltos largos fuera del búfer.
   // Búfer equilibrado y sincronización estricta: huecos/nudges finos evitan
   // que el reloj de video derive del de audio, y stretch/forceKeyFrame
@@ -2491,10 +2455,80 @@ function tvStartVideo(url, kind){
       return;
     }
     if (data.fatal !== true) return;
+    // Error de red/CORS en la carga directa: respaldo automático con el proxy
+    // local (LocalStreamProxy) antes de saltar al siguiente servidor.
+    const networkFailure = String(data.type || "") === String((window.Hls.ErrorTypes && window.Hls.ErrorTypes.NETWORK_ERROR) || "networkError");
+    if (networkFailure && tvRetryViaProxy(state, kind)) return;
     tvNextCandidate();
   });
   hls.loadSource(url);
   hls.attachMedia(video);
+}
+
+/* ===== Embeds a pantalla completa (igual que la Web): iframe propio ===== */
+/** Retira el iframe del embed y devuelve la pantalla al <video>. */
+function tvRemoveEmbedFrame(state){
+  if (!state) return;
+  clearTimeout(state.embedTimer);
+  state.embedTimer = 0;
+  state.embed = null;
+  if (state.embedFrame){
+    try { state.embedFrame.removeAttribute("src"); } catch(e){}
+    try { state.embedFrame.remove(); } catch(e){}
+    state.embedFrame = null;
+  }
+  state.overlay.classList.remove("tv-player-embed");
+}
+/** Monta el embed (Vimeos/VidHide/StreamWish/Filemoon/2embed) a pantalla
+ *  completa, exactamente igual que la Web: <iframe> visible, sin sandbox y con
+ *  autoplay; nunca el WebView oculto 1×1 (los servidores lo bloquean). */
+function tvShowEmbedFrame(embedUrl){
+  const state = tvPlayer;
+  if (!state) return;
+  tvDestroyHlsOf(state);
+  tvCancelPendingSeek(state);
+  const video = state.video;
+  try { video.pause(); } catch(e){}
+  state.embed = { url: String(embedUrl || "") };
+  state.direct = null;
+  state.proxied = false;
+  state.overlay.classList.add("tv-player-embed");
+  let frame = state.embedFrame;
+  if (!frame || !frame.isConnected){
+    frame = document.createElement("iframe");
+    frame.id = "tvPlayerEmbedFrame";
+    frame.title = "Reproductor de video";
+    frame.tabIndex = 0;
+    frame.setAttribute("frameborder", "0");
+    frame.setAttribute("allow", "autoplay; fullscreen; encrypted-media; picture-in-picture");
+    frame.setAttribute("referrerpolicy", "origin");
+    frame.allowFullscreen = true;
+    frame.addEventListener("load", () => {
+      const live = tvPlayer;
+      if (!live || live.embedFrame !== frame) return;
+      clearTimeout(live.embedTimer);
+      live.embedTimer = 0;
+      // La imagen de carga se retira en cuanto el embed está montado: nunca
+      // tapa el reproductor embebido (spinner y backdrop fuera).
+      tvHideSpinner();
+      tvDismissBackdrop();
+      // TV: el foco queda en el embed; el D-Pad sigue llegando por CinenovaTvRemote.
+      if (!live.touch){ try { frame.focus({preventScroll:true}); } catch(e){} tvArmTopBar(); }
+    });
+    state.embedFrame = frame;
+    state.overlay.append(frame);
+  }
+  tvSetSpinner("Cargando película…");
+  frame.src = state.embed.url;
+  // Respaldo del evento load: a los 1.2 s spinner y backdrop se retiran igual,
+  // para que la capa propia nunca tape el iframe del servidor.
+  clearTimeout(state.embedTimer);
+  state.embedTimer = setTimeout(() => {
+    const live = tvPlayer;
+    if (!live || live.embedFrame !== frame) return;
+    tvHideSpinner();
+    tvDismissBackdrop();
+  }, 1200);
 }
 
 function tvPlayCandidate(index, statusText){
@@ -2509,29 +2543,22 @@ function tvPlayCandidate(index, statusText){
   tvSetSpinner(statusText || "Cambiando servidor…");
   const kind = String(candidate.kind || "").toLowerCase();
   if (kind === "hls" || kind === "mp4"){
-    const url = absoluteGatewayStreamUrl(candidate.url);
+    // Igual que la Web: el stream directo (/p/hls, /m/comx, etc.) va primero a
+    // Hls.js con la red nativa de Chromium; el proxy local queda únicamente
+    // como respaldo automático ante un error de red/CORS.
+    const url = absoluteGatewayStreamUrl(candidate.url || candidate.directUrl);
     if (!url){ tvNextCandidate(); return; }
-    const headers = candidate.headers || {};
-    let local = "";
-    try {
-      local = String(window.CinenovaVault?.createLocalStreamUrl?.(
-        url,
-        String(candidate.referer || headers.Referer || headers.referer || ""),
-        String(headers.Origin || headers.origin || ""),
-        "", "", kind
-      ) || "");
-    } catch(e){ local = ""; }
-    tvStartVideo(/^https?:\/\//i.test(local) ? local : url, kind === "mp4" ? "mp4" : "m3u8");
+    tvStartVideo(url, kind === "mp4" ? "mp4" : "m3u8", {
+      direct: { url, kind, referer: candidateRefererOf(candidate), origin: candidateOriginOf(candidate) }
+    });
     return;
   }
+  // Embed (Vimeos/VidHide/StreamWish/Filemoon/2embed): iframe a pantalla completa,
+  // exactamente igual que la Web (directUrl || url). Nunca el WebView oculto 1×1:
+  // los servidores lo bloquean por tamaño o agotan el timeout de extracción.
   const embedUrl = directEmbedUrlOf(candidate);
   if (!embedUrl){ tvNextCandidate(); return; }
-  const extractor = window.CinenovaVault?.extractEmbedStream;
-  if (typeof extractor !== "function"){ tvNextCandidate(); return; }
-  const reqId = `tvpl-${Date.now().toString(36)}-${++tvPlayerSeq}`;
-  state.pendingId = reqId;
-  try { extractor.call(window.CinenovaVault, reqId, embedUrl, candidateRefererOf(candidate)); }
-  catch(e){ state.pendingId = ""; tvNextCandidate(); }
+  tvShowEmbedFrame(embedUrl);
 }
 
 function wireTvPlayerUi(parts){
@@ -2614,6 +2641,8 @@ function wireTvPlayerUi(parts){
     const state = tvPlayer;
     if (!state || state.video !== video || state.mount !== tvPlayerMountSeq) return;
     if (state.error) return;
+    // Error de red/CORS en la carga directa (MP4/<video>): respaldo con el proxy local.
+    if (tvRetryViaProxy(state, state.direct?.kind === "mp4" ? "mp4" : "m3u8")) return;
     tvNextCandidate();
   });
   // Toque en pantalla: en celular alterna las barras; en TV Enter = play/pausa.
@@ -2629,6 +2658,9 @@ function wireTvPlayerUi(parts){
     if (event.target !== overlay) return;
     tvToggleTouchBars();
   });
+  // Toque en el borde superior (celular): con el iframe del embed cubriendo la
+  // pantalla, esta franja es la única zona que abre la barra propia.
+  $("#tvPlayerEdgeTop", overlay).addEventListener("click", () => tvToggleTouchBars());
   // Botones táctiles -10s / ▶❚❚ / +10s (solo visibles en celular).
   $("#tvPlBack", overlay).addEventListener("click", () => tvSeek(-10));
   $("#tvPlPlay", overlay).addEventListener("click", () => tvTouchTogglePlay());
@@ -2647,7 +2679,6 @@ function wireTvPlayerUi(parts){
 }
 
 async function openTvPlayerOverlay(opts){
-  cancelNativeEmbedRequest();
   removeAppPlayerOverlays();
   $$(".player-frame.player-fullscreen").forEach(player => player.classList.remove("player-fullscreen"));
   document.body.classList.remove("gateway-player-active");
@@ -2701,7 +2732,13 @@ async function openTvPlayerOverlay(opts){
     error: false,
     firstPlay: true,
     mount: 0,
-    touch: touchMode
+    touch: touchMode,
+    // Embed a pantalla completa (iframe propio) y respaldo del proxy local.
+    embed: null,
+    embedFrame: null,
+    embedTimer: 0,
+    direct: null,
+    proxied: false
   };
   wireTvPlayerUi(parts);
   tvUpdateSwitchLabels();
@@ -2726,6 +2763,7 @@ function closeTvPlayer(){
   window.cinenovaTvPlayerActive = false;
   if (state.pendingId){ try { window.CinenovaVault?.cancelEmbedExtract?.(state.pendingId); } catch(e){} }
   tvDestroyHlsOf(state);
+  tvRemoveEmbedFrame(state);
   try {
     state.video.pause();
     state.video.removeAttribute("src");
@@ -2812,7 +2850,27 @@ function handleTvPlayerKey(rawKey){
     if (back){ closeTvPlayer(); return true; }
     return true;
   }
-  // 3) Viendo la película: controles directos del video.
+  // 3) Embed a pantalla completa: la tecla viaja al reproductor interno (clic
+  //    centrado / postMessage), igual que la Web hace con su iframe del gateway.
+  if (state.embed){
+    if (key === "ArrowUp"){ tvShowTopBar("server"); return true; }
+    if (enter){
+      try { state.embedFrame?.contentWindow?.postMessage({type:"cinenova-player-key", key:"Enter"}, "*"); } catch(e){}
+      return true;
+    }
+    if (arrows){
+      try { state.embedFrame?.contentWindow?.postMessage({type:"cinenova-player-key", key}, "*"); } catch(e){}
+      return true;
+    }
+    if (back){
+      // Atrás abre primero la barra propia (Servidor/Idioma/← Salir); el segundo Atrás sale.
+      if (!state.topBar.classList.contains("visible")){ tvShowTopBar("server"); return true; }
+      closeTvPlayer();
+      return true;
+    }
+    return true;
+  }
+  // 4) Viendo la película: controles directos del video.
   if (key === "ArrowUp"){ tvShowTopBar("server"); return true; }
   if (enter){
     if (document.activeElement?.id === "tvPlCc"){ tvToggleSubtitles(); return true; }
@@ -2865,8 +2923,8 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   const trigger = options.trigger || document.activeElement;
   lastPlaybackTrigger = trigger;
   const nextContext = makePlayerContext(type, season, episode, metadata);
-  // App TV y móvil resuelven el stream real (vía CinenovaVault en Java) y lo
-  // reproducen en el reproductor nativo del gateway (embed=1 + cn_tv/cn_app).
+  // Reproducción en vivo (Ruta A): la app resuelve /v1/sources y reproduce igual
+  // que la Web (Hls.js directo + embeds en iframe), sin usar el extractor de descargas.
   if(currentDetailContext) currentDetailContext.id=id;
   currentPlayerContext=nextContext;
   const continueTitle = currentDetailContext?.title || currentPlayerContext?.title || "";
@@ -2940,13 +2998,6 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
     player.append(loader, frame); createPlayerHud(player, frame); document.body.append(player);
     document.body.classList.add("player-open");
     window.CinenovaTvRemote?.setPlayerFullscreen(true); requestAnimationFrame(() => frame.focus({preventScroll:true}));
-    if (isNativeApp()){
-      // App (TV y móvil): resuelve el stream real (LAT primero) y reproduce en el
-      // reproductor nativo del gateway, sin interfaces externas ni toques falsos.
-      setNativeLoaderText(loader, "Cargando película…");
-      resolveNativeAppStream(playerURL, player, frame, loader, { type, id, season, episode });
-      return;
-    }
     frame.src = src;
     return;
   }
@@ -3368,7 +3419,6 @@ window.cinenovaExitPlayerFullscreen = () => {
   const frame = $(".player-frame.player-fullscreen iframe");
   $$(".player-frame.player-fullscreen").forEach(player => player.classList.remove("player-fullscreen"));
   $$(".app-player-overlay").forEach(player => { destroyPlayerHls(player); $$("video", player).forEach(video => { try{ video.pause(); video.removeAttribute("src"); video.load(); }catch(e){} }); const loader=$(".player-loader",player); if(loader){ removePlayerLoader(loader); } player.remove(); });
-  cancelNativeEmbedRequest();
   frame?.blur();
   gatewayPlayerHudOpen = false;
   gatewayPlayerMenuOpen = false;

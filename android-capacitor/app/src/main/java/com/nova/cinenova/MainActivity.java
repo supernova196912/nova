@@ -1002,9 +1002,10 @@ public class MainActivity extends BridgeActivity {
             StreamInfo info = new StreamInfo();
             info.url = url;
             info.referer = pageUrl == null ? "" : pageUrl.trim();
-            info.origin = liveOriginOf(info.referer);
+            // Sin Origin inventado a partir del referer: solo lo que el WebView envió.
+            info.origin = "";
             info.userAgent = vaultUserAgent();
-            info.cookie = cookieForUrl(url);
+            info.cookie = combinedCookies(url, info.referer);
             info.streamType = lower.contains(".mp4") && !lower.contains(".m3u8") ? "mp4" : "m3u8";
             current.deliver(info);
         }
@@ -1024,7 +1025,8 @@ public class MainActivity extends BridgeActivity {
             StreamInfo info = new StreamInfo();
             info.url = page;
             info.referer = page;
-            info.origin = liveOriginOf(page);
+            // Sin Origin inventado a partir del referer.
+            info.origin = "";
             String agent = userAgent == null ? "" : userAgent.trim();
             info.userAgent = agent.isEmpty() ? vaultUserAgent() : agent;
             info.streamType = "m3u8";
@@ -1272,6 +1274,20 @@ public class MainActivity extends BridgeActivity {
                     + "/seg?u=" + java.net.URLEncoder.encode(absoluteUrl, "UTF-8");
             } catch (Exception error) {
                 return absoluteUrl;
+            }
+        }
+
+        /** URL local /seg?u= para una URL absoluta dentro de una sesión ya registrada
+         *  (la que usa la descarga para manifiestos Blob y segmentos auto-HLS). */
+        String proxiedUrlFor(String localBase, String absoluteUrl) {
+            try {
+                Matcher matcher = Pattern.compile("/live/([0-9a-f]{6,32})/").matcher(localBase);
+                if (serverSocket == null || absoluteUrl == null || absoluteUrl.isEmpty() || !matcher.find()) {
+                    return "";
+                }
+                return proxied(matcher.group(1), absoluteUrl);
+            } catch (Exception error) {
+                return "";
             }
         }
 
@@ -1546,6 +1562,8 @@ public class MainActivity extends BridgeActivity {
                     WebSettings settings = hidden.getSettings();
                     settings.setJavaScriptEnabled(true);
                     settings.setDomStorageEnabled(true);
+                    // VidHide/Streamwish exigen DOM y base de datos activos.
+                    settings.setDatabaseEnabled(true);
                     settings.setMediaPlaybackRequiresUserGesture(false);
                     settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
                     settings.setUserAgentString(VAULT_USER_AGENT);
@@ -1561,6 +1579,7 @@ public class MainActivity extends BridgeActivity {
                     // Tamaño móvil real (360×640) casi transparente y sin foco: los
                     // reproductores embebidos no pausan sus timers ni ocultan el botón
                     // Play por correr en un WebView de 0x0/1x1.
+                    hidden.setVisibility(View.VISIBLE);
                     hidden.setAlpha(0.01f);
                     hidden.setFocusable(false);
                     hidden.setClickable(false);
@@ -1578,12 +1597,16 @@ public class MainActivity extends BridgeActivity {
 
                         @Override
                         public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                            // Anti-bot (VidHide/Streamwish): webdriver oculto antes de
+                            // que corra cualquier script del embed.
+                            try { view.evaluateJavascript(STEALTH_JS, null); } catch (Exception ignored) {}
                             try { view.evaluateJavascript(embedProbeJs(), null); } catch (Exception ignored) {}
                             super.onPageStarted(view, url, favicon);
                         }
 
                         @Override
                         public void onPageFinished(WebView view, String url) {
+                            try { view.evaluateJavascript(STEALTH_JS, null); } catch (Exception ignored) {}
                             try { view.evaluateJavascript(embedProbeJs(), null); } catch (Exception ignored) {}
                             // 3 toques táctiles reales (180,320) a los 1000/2600/4800 ms:
                             // atraviesa embeds que exigen 1-2 clics previos y gesto nativo.
@@ -1611,9 +1634,15 @@ public class MainActivity extends BridgeActivity {
                                     new ByteArrayInputStream(new byte[0]));
                             }
                             if (isEmbedStreamUrl(uri.toString())) {
-                                deliver(uri.toString(), requestHeader(request, "Referer"),
-                                    requestHeader(request, "Origin"), requestHeader(request, "User-Agent"),
-                                    cookieForUrl(uri.toString()));
+                                // Cabeceras exactas del request, sin alterarlas: Referer
+                                // real (o URL actual del WebView tras redirecciones), Origin
+                                // solo si el WebView lo envió, UA tal cual y cookies del
+                                // stream + referer combinadas.
+                                String streamUrl = uri.toString();
+                                String referer = exactReferer(view, requestHeader(request, "Referer"));
+                                if (referer.trim().isEmpty()) referer = embedUrl;
+                                deliver(streamUrl, referer, requestHeader(request, "Origin"),
+                                    extractorUserAgent(view), "");
                             }
                             return super.shouldInterceptRequest(view, request);
                         }
@@ -1639,7 +1668,12 @@ public class MainActivity extends BridgeActivity {
             String lower = streamUrl.toLowerCase(Locale.ROOT);
             String type = lower.contains(".mp4") && !lower.contains(".m3u8") ? "mp4" : "m3u8";
             String referer = finalReferer == null || finalReferer.trim().isEmpty() ? embedUrl : finalReferer.trim();
-            String localUrl = registerProxyStreamUrl(streamUrl, referer, origin, userAgent, cookie, type);
+            // UA exacto del WebView extractor (sin recortar) y cookies del stream +
+            // referer combinadas: la sesión del proxy queda idéntica a la del player.
+            WebView view = probe;
+            String exactAgent = view == null ? userAgent : extractorUserAgent(view);
+            String exactCookie = combinedCookies(streamUrl, referer);
+            String localUrl = registerProxyStreamUrl(streamUrl, referer, origin, exactAgent, exactCookie, type);
             String delivered = localUrl.isEmpty() ? streamUrl : localUrl;
             Log.d("CinenovaEmbed", "Stream real capturado (" + type + ") para " + requestId + ": " + streamUrl);
             runOnUiThread(this::destroyProbe);
@@ -1783,6 +1817,42 @@ public class MainActivity extends BridgeActivity {
             }
         }, delayMs);
     }
+
+    /** Referer exacto del request; si vino vacío, la URL actual del WebView tras
+     *  redirecciones (nunca una URL anterior desactualizada). */
+    private static String exactReferer(WebView view, String requestReferer) {
+        String referer = requestReferer == null ? "" : requestReferer.trim();
+        if (!referer.isEmpty()) return referer;
+        try {
+            String current = view == null ? "" : view.getUrl();
+            return current == null ? "" : current.trim();
+        } catch (Exception error) {
+            return "";
+        }
+    }
+
+    /** User-Agent exacto del WebView extractor, tal cual está configurado (sin
+     *  modificarlo ni recortarlo). */
+    private static String extractorUserAgent(WebView view) {
+        try {
+            String agent = view.getSettings().getUserAgentString();
+            return agent == null ? "" : agent;
+        } catch (Exception error) {
+            return "";
+        }
+    }
+
+    /** Cookies combinadas (sin duplicados) que el WebView guardó para la URL del
+     *  stream y para su referer: exactamente las que acompañan la reproducción. */
+    private String combinedCookies(String streamUrl, String refererUrl) {
+        return DownloadTask.mergedCookies(cookieForUrl(streamUrl), cookieForUrl(refererUrl));
+    }
+
+    /** Sigilo anti-bot (VidHide/Streamwish): oculta navigator.webdriver antes de
+     *  que corran los scripts eval(function(p,a,c,k,e,d)...) del embed. */
+    private static final String STEALTH_JS = "(function(){try{"
+        + "Object.defineProperty(navigator,'webdriver',{configurable:true,get:()=>undefined});"
+        + "}catch(e){}return true;})()";
 
     private String requestHeader(WebResourceRequest request, String name) {
         Map<String, String> headers = request.getRequestHeaders();
@@ -2191,6 +2261,8 @@ public class MainActivity extends BridgeActivity {
                     WebSettings settings = probe.getSettings();
                     settings.setJavaScriptEnabled(true);
                     settings.setDomStorageEnabled(true);
+                    // VidHide/Streamwish exigen DOM y base de datos activos.
+                    settings.setDatabaseEnabled(true);
                     settings.setMediaPlaybackRequiresUserGesture(false);
                     settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
                     settings.setUserAgentString(VAULT_USER_AGENT);
@@ -2206,6 +2278,7 @@ public class MainActivity extends BridgeActivity {
                     // Mismo tratamiento que el extractor del reproductor: tamaño móvil
                     // real (360×640) casi transparente y sin foco, para que los
                     // reproductores embebidos no oculten Play por tamaño 0x0/1x1.
+                    probe.setVisibility(View.VISIBLE);
                     probe.setAlpha(0.01f);
                     probe.setFocusable(false);
                     probe.setClickable(false);
@@ -2250,6 +2323,9 @@ public class MainActivity extends BridgeActivity {
                         @Override
                         public void onPageStarted(WebView view, String url, Bitmap favicon) {
                             Log.d("CinenovaVault", "Extractor cargando: " + url);
+                            // Anti-bot (VidHide/Streamwish): webdriver oculto antes de
+                            // que corran los scripts del embed.
+                            try { view.evaluateJavascript(STEALTH_JS, null); } catch (Exception ignored) {}
                             try { view.evaluateJavascript(detectionJs(), null); } catch (Exception ignored) {}
                             super.onPageStarted(view, url, favicon);
                         }
@@ -2257,6 +2333,7 @@ public class MainActivity extends BridgeActivity {
                         @Override
                         public void onPageFinished(WebView view, String url) {
                             Log.d("CinenovaVault", "Extractor listo: " + url);
+                            try { view.evaluateJavascript(STEALTH_JS, null); } catch (Exception ignored) {}
                             try { view.evaluateJavascript(detectionJs(), null); } catch (Exception ignored) {}
                             // 3 toques nativos (180,320) a los 1000/2600/4800 ms.
                             view.postDelayed(autoplay, 1000L);
@@ -2332,11 +2409,14 @@ public class MainActivity extends BridgeActivity {
             Log.d("CinenovaVault", "Stream HTTP detectado: " + uri);
             StreamInfo info = new StreamInfo();
             info.url = uri.toString();
-            info.referer = header(headers, "Referer");
+            // Cabeceras exactas sin alterar: Referer del request (o URL actual del
+            // WebView tras redirecciones), Origin solo si se envió, UA tal cual del
+            // WebView y cookies del request + CookieManager (stream y referer).
+            info.referer = exactReferer(view, header(headers, "Referer"));
             info.origin = header(headers, "Origin");
-            String agent = header(headers, "User-Agent");
-            info.userAgent = agent.isEmpty() ? VAULT_USER_AGENT : agent;
-            info.cookie = header(headers, "Cookie");
+            info.userAgent = extractorUserAgent(view);
+            info.cookie = DownloadTask.mergedCookies(header(headers, "Cookie"),
+                cookieForUrl(info.url), cookieForUrl(info.referer));
             String url = info.url.toLowerCase(Locale.ROOT);
             info.streamType = url.contains(".mp4") && !url.contains(".m3u8") ? "mp4" : "m3u8";
             found[0] = info;
@@ -2374,11 +2454,12 @@ public class MainActivity extends BridgeActivity {
             info.url = uri.toString();
             info.segmentUrl = uri.toString();
             info.autoSegments = true;
-            info.referer = header(headers, "Referer");
+            // Mismas cabeceras exactas que capture(): nada inventado ni recortado.
+            info.referer = exactReferer(view, header(headers, "Referer"));
             info.origin = header(headers, "Origin");
-            info.cookie = header(headers, "Cookie");
-            String agent = header(headers, "User-Agent");
-            info.userAgent = agent.isEmpty() ? VAULT_USER_AGENT : agent;
+            info.userAgent = extractorUserAgent(view);
+            info.cookie = DownloadTask.mergedCookies(header(headers, "Cookie"),
+                cookieForUrl(info.url), cookieForUrl(info.referer));
             info.streamType = "m3u8";
             found[0] = info;
             destroyed[0] = true;
@@ -3078,7 +3159,8 @@ public class MainActivity extends BridgeActivity {
             StreamInfo info = new StreamInfo();
             info.url = url;
             info.referer = pageUrl == null ? "" : pageUrl;
-            info.origin = originOf(info.referer);
+            // Sin Origin inventado: la sesión del proxy usa solo lo que el WebView envió.
+            info.origin = "";
             info.userAgent = vaultUserAgent();
             info.streamType = lower.contains(".mp4") && !lower.contains(".m3u8") && !lower.contains("mpegurl")
                 ? "mp4" : "m3u8";
@@ -3106,7 +3188,8 @@ public class MainActivity extends BridgeActivity {
             StreamInfo info = new StreamInfo();
             info.url = page;
             info.referer = page;
-            info.origin = originOf(page);
+            // Sin Origin inventado a partir del referer.
+            info.origin = "";
             String agent = userAgent == null ? "" : userAgent.trim();
             info.userAgent = agent.isEmpty() ? vaultUserAgent() : agent;
             info.streamType = "m3u8";
@@ -3836,6 +3919,10 @@ public class MainActivity extends BridgeActivity {
         private final CinenovaVault owner;
         private final CountDownLatch finished = new CountDownLatch(1);
         private int linkRenewals = 0;
+        // URL local del proxy (http://127.0.0.1:<puerto>/live/<id>/...) con la misma
+        // sesión y cabeceras exactas que usa el reproductor; null = sin registrar,
+        // "" = descarga directa (objetivo del gateway o proxy no disponible).
+        private String proxyBase;
         volatile boolean cancelled;
         volatile HttpURLConnection connection;
         volatile InputStream inputStream;
@@ -3936,6 +4023,58 @@ public class MainActivity extends BridgeActivity {
                 Thread.currentThread().interrupt();
                 return false;
             }
+        }
+
+        /**
+         * Base de descarga por LocalStreamProxy: misma sesión y cabeceras exactas
+         * que usa el reproductor (Referer/Origin/UA/Cookie reales del WebView), con
+         * reescritura de variantes, EXT-X-KEY, EXT-X-MAP y segmentos /seg?u=... sin
+         * duplicar Origin. Los objetivos del propio gateway (que exigen x-api-key en
+         * cada conexión) y los fallos del proxy caen en conexión directa como antes.
+         */
+        private String downloadBaseUrl() {
+            String local = proxyBase();
+            return local.isEmpty() ? info.url : local;
+        }
+
+        /** Registra en LocalStreamProxy la sesión del stream con sus cabeceras exactas. */
+        private String proxyBase() {
+            if (proxyBase != null) return proxyBase;
+            proxyBase = "";
+            String target = info.url == null ? "" : info.url.trim();
+            if (!target.startsWith("http://") && !target.startsWith("https://")) return proxyBase;
+            String host = hostOf(target);
+            boolean gatewayTarget = isVideoGatewayHost(host)
+                || (info.gatewayUrl != null && !info.gatewayUrl.isEmpty()
+                    && host.equals(hostOf(info.gatewayUrl)));
+            if (!gatewayTarget) {
+                String cookie = mergedCookies(info.cookie, cookieForUrl(target), cookieForUrl(info.referer));
+                proxyBase = registerProxyStreamUrl(target, info.referer, info.origin,
+                    info.userAgent, cookie, info.streamType);
+                if (!proxyBase.isEmpty()) {
+                    Log.d("CinenovaVault", "Descarga vía proxy local (cabeceras del reproductor): " + target);
+                }
+            } else {
+                Log.d("CinenovaVault", "Objetivo del gateway: descarga directa con x-api-key → " + target);
+            }
+            return proxyBase;
+        }
+
+        /** Envuelve una URL absoluta del CDN en la sesión local (/seg?u=...) para
+         *  que el proxy la pida con las cabeceras y cookies reales del WebView. */
+        private String viaProxy(String absoluteUrl) {
+            String local = proxyBase();
+            LocalStreamProxy proxy = streamProxy;
+            if (local.isEmpty() || absoluteUrl == null || absoluteUrl.isEmpty()) return absoluteUrl;
+            String wrapped = proxy == null ? "" : proxy.proxiedUrlFor(local, absoluteUrl);
+            return wrapped.isEmpty() ? absoluteUrl : wrapped;
+        }
+
+        /** Resuelve una referencia del manifiesto y la envuelve en el proxy local
+         *  solo cuando el manifiesto no venía ya reescrito por LocalStreamProxy. */
+        private String manifestMediaUrl(String baseUrl, String reference, boolean embedded) {
+            String absolute = resolve(baseUrl, reference);
+            return embedded ? viaProxy(absolute) : absolute;
         }
 
         private HttpURLConnection openConnection(String url) throws IOException {
@@ -4110,7 +4249,8 @@ public class MainActivity extends BridgeActivity {
                 owner.cipher.writeHeader(part, nonce);
                 offset = 0;
             }
-            HttpURLConnection link = openConnection(info.url, "bytes=" + offset + "-");
+            // Por el proxy local: el CDN recibe exactamente las cabeceras del reproductor.
+            HttpURLConnection link = openConnection(downloadBaseUrl(), "bytes=" + offset + "-");
             connection = link;
             int code = link.getResponseCode();
             if (code < 200 || code >= 300) throw httpFailure(code);
@@ -4148,6 +4288,11 @@ public class MainActivity extends BridgeActivity {
                         owner.emitProgress(record, "downloading", "downloading");
                         last = now;
                     }
+                }
+                // El proxy cierra el socket si el CDN aborta: un EOF temprano no es
+                // fin de archivo; se lanza para reanudar con Range desde este punto.
+                if (!cancelled && declared > 0 && position - offset < declared) {
+                    throw new IOException("unexpected end of stream (" + position + "/" + declared + ")");
                 }
             } finally {
                 output.close();
@@ -4211,6 +4356,9 @@ public class MainActivity extends BridgeActivity {
             info.manifestText = fresh.manifestText == null ? "" : fresh.manifestText;
             info.segmentUrl = fresh.segmentUrl == null ? "" : fresh.segmentUrl;
             info.autoSegments = fresh.autoSegments;
+            // El enlace cambió: la sesión del proxy se registra de nuevo con las
+            // cabeceras exactas frescas (no se reutiliza la sesión anterior).
+            proxyBase = null;
             try {
                 writeText(new File(new File(owner.vaultDir, record.itemId), "source.json"),
                     info.toJson().toString());
@@ -4240,13 +4388,22 @@ public class MainActivity extends BridgeActivity {
 
         private void downloadHlsAttempt(File directory) throws IOException {
             boolean embedded = info.manifestText != null && !info.manifestText.isEmpty();
-            String playlist = embedded ? info.manifestText : fetchText(info.url);
-            String baseUrl = info.url;
+            // Playlist HTTP por el proxy local: el manifiesto llega ya reescrito
+            // (variantes, llaves, mapas y segmentos apuntan a /seg?u=...) y el CDN
+            // recibe exactamente las cabeceras y cookies que usó el reproductor.
+            String playlist = embedded ? info.manifestText : fetchText(downloadBaseUrl());
+            String baseUrl = embedded ? info.url : downloadBaseUrl();
             Log.d("CinenovaVault", "Descargando HLS (" + (embedded ? "manifiesto Blob" : "playlist HTTP") + "): " + info.url);
             owner.emitProgress(record, "downloading", "downloading");
             if (playlist.contains("#EXT-X-STREAM-INF")) {
                 String variant = bestHlsVariant(playlist, baseUrl);
                 if (variant != null && !variant.equals(baseUrl)) {
+                    if (embedded) {
+                        // El manifiesto Blob trae URLs del CDN: se envuelven en el
+                        // proxy y el resto ya viene reescrito por LocalStreamProxy.
+                        variant = viaProxy(variant);
+                        embedded = false;
+                    }
                     baseUrl = variant;
                     playlist = fetchText(variant);
                     Log.d("CinenovaVault", "Variante HLS elegida: " + variant);
@@ -4259,7 +4416,7 @@ public class MainActivity extends BridgeActivity {
                     // Segmento de inicialización fMP4: mismas cabeceras que el manifiesto.
                     String uri = attribute(line, "URI");
                     if (uri != null && !uri.isEmpty()) {
-                        byte[] map = fetchBytesWithRetries(resolve(baseUrl, uri));
+                        byte[] map = fetchBytesWithRetries(manifestMediaUrl(baseUrl, uri, embedded));
                         if (map.length > 0) owner.cipher.writeEncrypted(new File(directory, "map.bin.cnv"), map);
                     }
                     continue;
@@ -4267,7 +4424,7 @@ public class MainActivity extends BridgeActivity {
                 if (!line.startsWith("#EXT-X-KEY") || !line.toUpperCase(Locale.ROOT).contains("METHOD=AES-128")) continue;
                 String uri = attribute(line, "URI");
                 if (uri != null && !uri.isEmpty()) {
-                    byte[] key = fetchBytesWithRetries(resolve(baseUrl, uri));
+                    byte[] key = fetchBytesWithRetries(manifestMediaUrl(baseUrl, uri, embedded));
                     if (key.length > 0) owner.cipher.writeEncrypted(new File(directory, "key.bin.cnv"), key);
                 }
             }
@@ -4297,7 +4454,7 @@ public class MainActivity extends BridgeActivity {
                         localLines.add(name);
                         continue;
                     }
-                    byte[] segment = fetchBytesWithRetries(resolve(baseUrl, line));
+                    byte[] segment = fetchBytesWithRetries(manifestMediaUrl(baseUrl, line, embedded));
                     requireValidSegment(segment, line);
                     owner.cipher.writeEncrypted(existing, segment);
                     record.bytesDownloaded += segment.length;
@@ -4347,7 +4504,8 @@ public class MainActivity extends BridgeActivity {
             for (int number = start; number < start + 3000; number += 1) {
                 if (cancelled) return;
                 String formatted = String.format(Locale.ROOT, "%0" + width + "d", number);
-                String url = prefix + formatted + suffix + query;
+                // Cada segmento se pide por el proxy local con las cabeceras exactas.
+                String url = viaProxy(prefix + formatted + suffix + query);
                 String name = String.format(Locale.ROOT, "seg_%05d.ts", index++);
                 File existing = new File(directory, name + ".cnv");
                 if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH + 512) {
@@ -4468,16 +4626,22 @@ public class MainActivity extends BridgeActivity {
         }
 
         private void probeHlsFirstSegment(String[] stage) throws IOException {
-            String playlist = info.manifestText != null && !info.manifestText.isEmpty()
-                ? info.manifestText : fetchText(info.url);
+            boolean embedded = info.manifestText != null && !info.manifestText.isEmpty();
+            // Validación por el proxy local: mismas cabeceras exactas que la descarga.
+            String playlist = embedded ? info.manifestText : fetchText(downloadBaseUrl());
             if (!playlist.contains("#EXTM3U")) {
                 throw new IOException("Respuesta sin playlist HLS");
             }
-            String baseUrl = info.url;
+            String baseUrl = embedded ? info.url : downloadBaseUrl();
             if (!info.autoSegments) {
                 String variant = bestHlsVariant(playlist, baseUrl);
                 if (variant != null && !variant.equals(baseUrl)) {
                     stage[0] = "variante";
+                    if (embedded) {
+                        // El manifiesto Blob trae URLs del CDN: se envuelven en el proxy.
+                        variant = viaProxy(variant);
+                        embedded = false;
+                    }
                     playlist = fetchText(variant);
                     if (!playlist.contains("#EXTM3U")) {
                         throw new IOException("Variante sin playlist HLS");
@@ -4490,12 +4654,13 @@ public class MainActivity extends BridgeActivity {
                 ? (info.segmentUrl == null || info.segmentUrl.isEmpty() ? info.url : info.segmentUrl)
                 : firstMediaLine(playlist);
             if (url == null || url.isEmpty()) throw new IOException("Playlist HLS sin segmentos");
-            if (!info.autoSegments) url = resolve(baseUrl, url);
+            url = info.autoSegments ? viaProxy(url) : manifestMediaUrl(baseUrl, url, embedded);
             requireValidSegment(fetchBytes(url), url);
         }
 
         private void probeMp4File() throws IOException {
-            HttpURLConnection link = openConnection(info.url, "bytes=0-1023");
+            // Por el proxy local: el CDN recibe exactamente las cabeceras del reproductor.
+            HttpURLConnection link = openConnection(downloadBaseUrl(), "bytes=0-1023");
             connection = link;
             int code;
             try {

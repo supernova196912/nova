@@ -2021,6 +2021,7 @@ function buildTvPlayerOverlay(title){
       <button type="button" id="tvPlFwd" class="tv-pl-touch-btn" aria-label="Avanzar 10 segundos">+10s</button>
       <span id="tvPlState">▶</span>
       <span id="tvPlTime">00:00 / 00:00</span>
+      <button type="button" id="tvPlResync" aria-label="Resincronizar audio y video en el segundo actual" hidden>Resincronizar</button>
       <button type="button" id="tvPlCc" aria-label="Subtítulos" hidden>CC</button>
     </div>`;
   $("#tvPlTitle", topBar).textContent = String(title || "");
@@ -2373,6 +2374,23 @@ function tvPlayerError(message){
   tvShowTopBar("exit");
 }
 
+/**
+ * Re-alínea el stream HLS en el timestamp actual: stopLoad + startLoad(pos)
+ * recasan audio y video en el mismo instante sin tocar el reloj del elemento.
+ * El botón "Resincronizar" (manual) no tiene límite; la re-alineación
+ * automática (saltos/deriva) se espacia 5 s para no martillar peticiones.
+ */
+function tvResyncStream(manual){
+  const state = tvPlayer;
+  if (!state || state.error || !state.hls) return false;
+  const now = Date.now();
+  if (!manual && now - (state.resyncAt || 0) < 5000) return false;
+  state.resyncAt = now;
+  try { state.hls.stopLoad(); } catch(e){}
+  try { state.hls.startLoad(state.video.currentTime || 0); } catch(e){}
+  return true;
+}
+
 function tvStartVideo(url, kind){
   const state = tvPlayer;
   if (!state) return;
@@ -2388,28 +2406,37 @@ function tvStartVideo(url, kind){
   state.firstPlay = false;
   if (kind === "mp4" || !(window.Hls && window.Hls.isSupported())){
     video.src = url;
+    // MP4 directo: la sincronía es interna del contenedor, sin botón de resync.
+    $("#tvPlResync")?.setAttribute("hidden", "");
     try { video.play().catch(() => {}); } catch(e){}
     return;
   }
   // HLS siempre con Hls.js y búfer amplio; el proxy local evita CORS/Referer.
   // Tolerancia alta de reintentos/timeouts para saltos largos fuera del búfer.
+  // Búfer equilibrado y sincronización estricta: huecos/nudges finos evitan
+  // que el reloj de video derive del de audio, y stretch/forceKeyFrame
+  // alinean las pistas tras discontinuidades del stream.
   const hls = new window.Hls({
     capLevelToPlayerSize: true,
-    maxBufferLength: 180,
-    maxMaxBufferLength: 300,
-    maxBufferSize: 120000000,
-    backBufferLength: 30,
+    stretchShortVideoTrack: true,
+    forceKeyFrameOnDiscontinuity: true,
+    maxBufferHole: 0.35,
+    nudgeMaxRetry: 3,
+    nudgeOffset: 0.1,
+    maxBufferLength: 60,
+    maxMaxBufferLength: 120,
+    maxBufferSize: 60 * 1000 * 1000,
+    backBufferLength: 15,
     manifestLoadingTimeOut: 15000,
     manifestLoadingMaxRetry: 2,
     levelLoadingTimeOut: 15000,
     fragLoadingMaxRetry: 6,
     fragLoadingRetryDelay: 800,
     fragLoadingTimeOut: 20000,
-    startFragPrefetch: true,
-    maxBufferHole: 1.5,
-    nudgeMaxRetry: 10
+    startFragPrefetch: true
   });
   state.hls = hls;
+  $("#tvPlResync")?.removeAttribute("hidden");
   hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
     if (!tvPlayer || tvPlayer.hls !== hls) return;
     syncTvVideoViewport(video);
@@ -2418,6 +2445,32 @@ function tvStartVideo(url, kind){
   hls.on(window.Hls.Events.LEVEL_SWITCHED, () => {
     if (!tvPlayer || tvPlayer.hls !== hls) return;
     syncTvVideoViewport(video);
+  });
+  // Deriva de búfer audio/video: si una pista queda desplazada > 0.6 s respecto
+  // a la otra alrededor del instante actual (servidor con desfase), realinea.
+  // Exige dos detecciones seguidas para ignorar el desbalance transitorio de
+  // flush del back-buffer entre appends de audio y video.
+  hls.on(window.Hls.Events.BUFFER_APPENDED, (event, data) => {
+    const state = tvPlayer;
+    if (!state || state.hls !== hls || !data) return;
+    const ranges = data.timeRanges || {};
+    const audio = ranges.audio, picture = ranges.video;
+    if (!audio || !picture) return; // HLS muxado (audiovideo): sin deriva medible.
+    const at = Number(video.currentTime) || 0;
+    const startNear = list => {
+      for (let i = 0; i < list.length; i++){
+        if (at < list.start(i) || at <= list.end(i)) return list.start(i);
+      }
+      return null;
+    };
+    const sa = startNear(audio), sv = startNear(picture);
+    if (sa == null || sv == null) return;
+    if (Math.abs(sa - sv) > 0.6){
+      state.avDrift = (state.avDrift || 0) + 1;
+      if (state.avDrift >= 2 && tvResyncStream(false)) state.avDrift = 0;
+    } else {
+      state.avDrift = 0;
+    }
   });
   hls.on(window.Hls.Events.ERROR, (event, data) => {
     const state = tvPlayer;
@@ -2428,14 +2481,12 @@ function tvStartVideo(url, kind){
       || details === (known.BUFFER_SEEK_OVER_HOLE || "bufferSeekOverHole")){
       // Salto largo fuera del búfer cargado: destrabar sin cambiar de servidor,
       // con 1 s mínimo entre recuperaciones para no martillar peticiones.
+      // startLoad(pos) reanuda la carga en el timestamp actual: nunca se toca
+      // video.currentTime (un nudge manual desplazaría el video respecto al audio).
       const now = Date.now();
       if (now - (state.stallRecoveryAt || 0) >= 1000){
         state.stallRecoveryAt = now;
-        try { hls.startLoad(); } catch(e){}
-        const video = state.video;
-        if (video && video.readyState < 3 && video.currentTime > 0){
-          try { video.currentTime = video.currentTime + 0.05; } catch(e){}
-        }
+        try { hls.startLoad(video.currentTime); } catch(e){}
       }
       return;
     }
@@ -2582,6 +2633,17 @@ function wireTvPlayerUi(parts){
   $("#tvPlBack", overlay).addEventListener("click", () => tvSeek(-10));
   $("#tvPlPlay", overlay).addEventListener("click", () => tvTouchTogglePlay());
   $("#tvPlFwd", overlay).addEventListener("click", () => tvSeek(10));
+  // Re-alineación manual: recasa audio y video en el segundo actual (solo HLS).
+  $("#tvPlResync", overlay).addEventListener("click", () => {
+    tvResyncStream(true);
+    tvShowBottomBar(2500);
+  });
+  // Re-alineación automática tras saltos: al completarse un salto, recargar el
+  // stream desde el timestamp actual para que audio y video vuelvan a casar.
+  video.addEventListener("seeked", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    if (tvPlayer.hls) tvResyncStream(false);
+  });
 }
 
 async function openTvPlayerOverlay(opts){
@@ -2632,6 +2694,8 @@ async function openTvPlayerOverlay(opts){
     pendingSeekActive: false,
     pendingSeekTime: 0,
     stallRecoveryAt: 0,
+    resyncAt: 0,
+    avDrift: 0,
     menuOpen: false,
     seeking: false,
     error: false,
@@ -2752,6 +2816,11 @@ function handleTvPlayerKey(rawKey){
   if (key === "ArrowUp"){ tvShowTopBar("server"); return true; }
   if (enter){
     if (document.activeElement?.id === "tvPlCc"){ tvToggleSubtitles(); return true; }
+    if (document.activeElement?.id === "tvPlResync"){
+      tvResyncStream(true);
+      tvShowBottomBar(3000);
+      return true;
+    }
     const video = state.video;
     try { video.paused ? video.play().catch(() => {}) : video.pause(); } catch(e){}
     tvUpdateTime();
@@ -2769,8 +2838,11 @@ function handleTvPlayerKey(rawKey){
   }
   if (key === "ArrowDown"){
     tvShowBottomBar(3000);
-    const cc = $("#tvPlCc");
-    if (cc && !cc.hidden){ try { cc.focus({preventScroll:true}); } catch(e){} }
+    // Ciclo D-Pad: Resincronizar → CC (saltando el que esté oculto).
+    const order = [$("#tvPlResync"), $("#tvPlCc")].filter(el => el && !el.hidden);
+    const idx = order.indexOf(document.activeElement);
+    const target = order[idx >= 0 ? (idx + 1) % order.length : 0];
+    if (target){ try { target.focus({preventScroll:true}); } catch(e){} }
     return true;
   }
   if (back){ closeTvPlayer(); return true; }

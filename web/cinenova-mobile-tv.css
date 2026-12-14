@@ -1010,10 +1010,17 @@ body.tv-mode .catalog-page .catalog-grid > .card.focused{
 .tv-pl-bottom-row { display: flex; align-items: center; gap: 14px; font-variant-numeric: tabular-nums; }
 #tvPlState { font-size: 16px; color: #fff; }
 #tvPlTime { color: #e5e5e5; font-size: 15px; font-weight: 650; }
-#tvPlCc { margin-left: auto; min-width: 48px; min-height: 44px; padding: 0 14px; border: 1px solid rgba(255,255,255,.24); border-radius: 10px; background: rgba(15,15,15,.82); color: #fff; font-weight: 800; cursor: pointer; }
+#tvPlCc { min-width: 48px; min-height: 44px; padding: 0 14px; border: 1px solid rgba(255,255,255,.24); border-radius: 10px; background: rgba(15,15,15,.82); color: #fff; font-weight: 800; cursor: pointer; }
 #tvPlCc.on { border-color: #e50914; color: #ff6b70; }
 #tvPlCc[hidden] { display: none; }
 #tvPlCc:focus { outline: 3px solid #fff; outline-offset: 2px; }
+/* Resincronizar: realinea audio y video en el segundo actual (D-Pad/táctil).
+   Toma el anclaje derecho (margin-left:auto) de #tvPlCc y se lo devuelve
+   cuando queda oculto (fuentes MP4, sin Hls.js). */
+#tvPlResync { margin-left: auto; min-width: 48px; min-height: 44px; padding: 0 14px; border: 1px solid rgba(255,255,255,.24); border-radius: 10px; background: rgba(15,15,15,.82); color: #fff; font-size: 15px; font-weight: 800; cursor: pointer; }
+#tvPlResync[hidden] { display: none; }
+#tvPlResync[hidden] + #tvPlCc { margin-left: auto; }
+#tvPlResync:focus { outline: 3px solid #fff; outline-offset: 2px; }
 /* Celular (.tv-player-touch): botones táctiles -10s / ▶❚❚ / +10s (ocultos en TV,
    donde el D-Pad mantiene su mapa intacto) y seek tocable con blanco más grande. */
 #tvPlayerOverlay #tvPlBack, #tvPlayerOverlay #tvPlPlay, #tvPlayerOverlay #tvPlFwd { display: none; }

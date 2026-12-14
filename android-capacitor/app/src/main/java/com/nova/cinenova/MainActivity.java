@@ -357,18 +357,39 @@ public class MainActivity extends BridgeActivity {
             embedRanks.add(index, rank);
         }
 
-        /** LAT primero; dentro de cada idioma, streams directos antes que embeds. */
+        /** LAT primero; dentro de cada idioma, menor prioridad de descarga y,
+         *  con empate, streams directos antes que embeds. */
         void addOrdered(GatewayCandidate candidate) {
             int index = 0;
+            int tier = downloadPriorityTier(candidate);
             while (index < ordered.size()) {
                 GatewayCandidate other = ordered.get(index);
                 if (candidate.lat && !other.lat) break;
-                if (candidate.lat == other.lat
-                    && !"embed".equals(candidate.kind) && "embed".equals(other.kind)) break;
+                if (candidate.lat == other.lat) {
+                    int otherTier = downloadPriorityTier(other);
+                    if (tier < otherTier) break;
+                    if (tier == otherTier
+                        && !"embed".equals(candidate.kind) && "embed".equals(other.kind)) break;
+                }
                 index += 1;
             }
             ordered.add(index, candidate);
         }
+    }
+
+    /** Prioridad de descarga por servidor: mp4 directos y vidara/fastream (0)
+     *  bajan limpios de principio a fin sin corte de token ni límite por
+     *  segmento; vidhide/streamwish/filelions/voe (1); vimeos/videoapp y el
+     *  resto (2) pueden vaciar segmentos a mitad de descarga. */
+    private static int downloadPriorityTier(GatewayCandidate candidate) {
+        if (candidate == null) return 2;
+        if ("mp4".equals(candidate.kind)) return 0;
+        String haystack = ((candidate.label == null ? "" : candidate.label) + " "
+            + hostLabel(candidate.url == null ? "" : candidate.url)).toLowerCase(Locale.ROOT);
+        if (haystack.contains("vidara") || haystack.contains("fastream")) return 0;
+        if (haystack.contains("vidhide") || haystack.contains("streamwish")
+            || haystack.contains("filelions") || haystack.contains("voe")) return 1;
+        return 2;
     }
 
     /** Prioridad de embeds: Vimeos LAT (0), Vimeos (1), otro LAT (2), resto (3). */
@@ -4691,7 +4712,7 @@ public class MainActivity extends BridgeActivity {
             String[] lines = playlist.split("\\r?\\n");
             // Plan de descarga en una sola pasada: llave/mapa se piden al vuelo
             // (son diminutos) y los segmentos se clasifican entre los ya guardados
-            // en disco (no se vuelven a pedir) y los pendientes (4 hilos paralelos).
+            // en disco (no se vuelven a pedir) y los pendientes (1 hilo secuencial).
             List<String> localLines = new ArrayList<>();
             List<String[]> pending = new ArrayList<>();
             int index = 0;
@@ -4740,11 +4761,28 @@ public class MainActivity extends BridgeActivity {
             // Reconteo monótono: bytes reales en disco, total estimado por
             // segmentos completados y porcentaje que nunca retrocede.
             updateMonotonicProgress(existingBytes, 0L, doneSegments, totalSegments);
-            // Descarga paralela de los pendientes: 2 hilos, .tmp + rename atómico.
+            // Descarga secuencial de los pendientes: 1 hilo con pausa anti-leech
+            // de 350 ms, .tmp + rename atómico; devuelve los segmentos finales
+            // que hubo que omitir por estar vacíos en origen.
+            int skippedTail = 0;
             if (!pending.isEmpty() && !cancelled) {
-                downloadSegmentsParallel(directory, pending, existingBytes, doneSegments, totalSegments);
+                skippedTail = downloadSegmentsSequential(directory, pending,
+                    existingBytes, doneSegments, totalSegments);
             }
             if (cancelled) return;
+            if (skippedTail > 0) {
+                // >=97% completado y solo los últimos 1-2 segmentos vacíos en
+                // origen: se quitan del índice local y la descarga queda lista.
+                for (int drop = 0; drop < skippedTail; drop += 1) {
+                    for (int i = localLines.size() - 1; i >= 0; i -= 1) {
+                        if (!localLines.get(i).startsWith("#")) {
+                            localLines.remove(i);
+                            break;
+                        }
+                    }
+                }
+                record.progress = 100;
+            }
             // Todos los segmentos en disco: índice local cifrado y peso real.
             StringBuilder localPlaylist = new StringBuilder();
             for (String line : localLines) localPlaylist.append(line).append('\n');
@@ -4756,88 +4794,98 @@ public class MainActivity extends BridgeActivity {
         }
 
         /**
-         * Descarga paralela de segmentos con 2 hilos (4 disparaban los límites
-         * anti-DDoS 403/429/503 de servidores como Vimeos o Videoapp): cada uno
-         * escribe .cnv.tmp y renombra al terminar (nunca quedan truncados al
-         * pausar o cortar la red). La renovación del token solo se dispara si
-         * fallan al menos 2 segmentos distintos con HTTP 401/403/410; un fallo
-         * puntual se reintenta por segmento (hasta 5 veces) sin abortar el
-         * lote. El progreso se actualiza con contadores atómicos y se emite
-         * cada 500 ms; cancelled/paused detiene los hilos de inmediato.
+         * Descarga secuencial de segmentos (un solo hilo): pausa controlada de
+         * 350 ms entre segmentos para simular tráfico normal de reproducción y
+         * no disparar el bloqueo anti-leech (0 bytes) de CDNs como VidHide. Un
+         * segmento vacío (<188 B o HTML) se reintenta hasta 3 veces esperando
+         * 4000 ms; si el CDN sigue cortando (límite temporal) se esperan 8000 ms
+         * y se lanza la renovación del enlace del mismo proveedor conservando
+         * los .ts.cnv ya guardados en disco. Si ya hay >=97% de segmentos y solo
+         * vacían los últimos 1-2 finales, se omiten y la descarga se cierra como
+         * lista (100%). Devuelve cuántos segmentos finales se omitieron.
          */
-        private void downloadSegmentsParallel(File directory, List<String[]> pending,
+        private int downloadSegmentsSequential(File directory, List<String[]> pending,
                                                long existingBytes, int existingCount, int totalSegments)
                 throws IOException {
-            ExecutorService pool = Executors.newFixedThreadPool(2);
-            AtomicLong newBytes = new AtomicLong(0);
-            AtomicInteger completed = new AtomicInteger(existingCount);
-            AtomicBoolean linkExpired = new AtomicBoolean(false);
+            long newBytes = 0;
+            int completed = existingCount;
+            long last = System.currentTimeMillis();
+            int skippedTail = 0;
             // Segmentos distintos que devolvieron 401/403/410: con >=2 se renueva
             // el token; un fallo aislado no cuenta (no fue un token vencido).
-            final List<String> expiredSegments = new CopyOnWriteArrayList<>();
-            AtomicReference<IOException> batchFailure = new AtomicReference<>(null);
-            try {
-                for (String[] segment : pending) {
-                    final String name = segment[0];
-                    final String url = segment[1];
-                    pool.execute(() -> {
-                        if (cancelled || linkExpired.get() || batchFailure.get() != null) return;
-                        try {
-                            byte[] bytes = fetchSegment(url);
-                            requireValidSegment(bytes, url);
-                            // .tmp + rename: sin archivos truncados al pausar o cortar.
-                            File tmp = new File(directory, name + ".cnv.tmp");
-                            owner.cipher.writeEncrypted(tmp, bytes);
-                            File target = new File(directory, name + ".cnv");
-                            if (target.exists()) target.delete();
-                            if (!tmp.renameTo(target)) throw new IOException("No se pudo finalizar " + name);
-                            newBytes.addAndGet(bytes.length);
-                            completed.incrementAndGet();
-                            // 3 segmentos válidos o 1 MB bajado: proveedor fijado (bloqueo).
-                            lockProviderIfNeeded(completed.get());
-                        } catch (IOException error) {
-                            if (error instanceof LinkExpiredException) {
-                                // Token vencido: solo renueva si fallan >=2 segmentos distintos.
-                                if (!expiredSegments.contains(name)) expiredSegments.add(name);
-                                if (expiredSegments.size() >= 2) linkExpired.set(true);
-                            } else if (batchFailure.compareAndSet(null, error)) {
-                                Log.d("CinenovaVault", "Segmento fallido (" + name + "): " + error.getMessage());
-                            }
-                        }
-                    });
+            Set<String> expiredSegments = new HashSet<>();
+            for (int position = 0; position < pending.size(); position += 1) {
+                if (cancelled) return skippedTail;
+                // Pausa anti-leech entre segmentos: tráfico de reproducción normal.
+                if (position > 0 && !waitRetry(350L)) throw new IOException("Descarga cancelada");
+                String[] segment = pending.get(position);
+                final String name = segment[0];
+                final String url = segment[1];
+                byte[] bytes = null;
+                boolean valid = false;
+                boolean isolatedExpired = false;
+                // Segmento vacío (0 B, <188 B) o HTML: el CDN cortó la descarga;
+                // se reintenta ese segmento hasta 3 veces esperando 4000 ms.
+                for (int attempt = 0; attempt < 4 && !valid && !isolatedExpired; attempt += 1) {
+                    if (cancelled) return skippedTail;
+                    if (attempt > 0 && !waitRetry(4000L)) throw new IOException("Descarga cancelada");
+                    try {
+                        bytes = fetchSegment(url);
+                    } catch (LinkExpiredException error) {
+                        // Token vencido: solo renueva si fallan >=2 segmentos distintos.
+                        if (!expiredSegments.contains(name)) expiredSegments.add(name);
+                        if (expiredSegments.size() >= 2) throw error;
+                        isolatedExpired = true;
+                        break;
+                    }
+                    valid = bytes.length >= 188 && bytes[0] != '<';
+                    if (!valid) {
+                        Log.d("CinenovaVault", "Segmento vacío o con HTML (" + bytes.length
+                            + " B, intento " + (attempt + 1) + "/4): " + url);
+                    }
                 }
-            } finally {
-                pool.shutdown();
-            }
-            // Progreso cada 500 ms desde el hilo de la descarga; contadores atómicos.
-            long last = System.currentTimeMillis();
-            while (true) {
-                try {
-                    if (pool.awaitTermination(500L, TimeUnit.MILLISECONDS)) break;
-                } catch (InterruptedException error) {
-                    Thread.currentThread().interrupt();
-                    cancelled = true;
+                // 401/403/410 aislado: se reevalúa al final sin abortar el lote.
+                if (isolatedExpired) continue;
+                if (!valid) {
+                    int index = Integer.parseInt(name.substring(4, name.length() - 3));
+                    // Final de la lista con >=97% completado: los últimos 1-2
+                    // segmentos están vacíos en origen y se omiten (100%).
+                    if (completed * 100L >= 97L * totalSegments && index >= totalSegments - 2) {
+                        Log.d("CinenovaVault", "Segmento final vacío en origen; se omite (" + name + ")");
+                        skippedTail += 1;
+                        continue;
+                    }
+                    // Límite temporal del CDN: 8000 ms y renovación automática del
+                    // enlace del mismo proveedor (los .ts.cnv no se tocan).
+                    if (!waitRetry(8000L)) throw new IOException("Descarga cancelada");
+                    throw new LinkExpiredException("Segmento vacío o truncado (anti-leech)");
                 }
+                // .tmp + rename: sin archivos truncados al pausar o cortar.
+                File tmp = new File(directory, name + ".cnv.tmp");
+                owner.cipher.writeEncrypted(tmp, bytes);
+                File target = new File(directory, name + ".cnv");
+                if (target.exists()) target.delete();
+                if (!tmp.renameTo(target)) throw new IOException("No se pudo finalizar " + name);
+                newBytes += bytes.length;
+                completed += 1;
+                // 3 segmentos válidos o 1 MB bajado: proveedor fijado (bloqueo).
+                lockProviderIfNeeded(completed);
+                updateMonotonicProgress(existingBytes, newBytes, completed, totalSegments);
                 long now = System.currentTimeMillis();
-                updateMonotonicProgress(existingBytes, newBytes.get(), completed.get(), totalSegments);
-                if (!cancelled && now - last >= 500) {
+                if (now - last >= 500) {
                     owner.syncRecord(record);
                     owner.emitProgress(this, record, "downloading", "downloading");
                     last = now;
                 }
-                if (cancelled && pool.isTerminated()) break;
             }
-            if (cancelled) return;
             // Contabilización final exacta antes de generar el índice local.
-            updateMonotonicProgress(existingBytes, newBytes.get(), completed.get(), totalSegments);
-            if (linkExpired.get()) throw new LinkExpiredException("HTTP 403 (token vencido)");
+            updateMonotonicProgress(existingBytes, newBytes, completed, totalSegments);
             // Un único 401/403/410 aislado no renueva el token: el lote se reintenta
             // desde los segmentos en disco y ese segmento suelto se vuelve a pedir.
             if (!expiredSegments.isEmpty()) {
-                throw new IOException("Segmento aislado rechazado (" + expiredSegments.get(0) + ")");
+                throw new IOException("Segmento aislado rechazado (" + expiredSegments.iterator().next() + ")");
             }
-            IOException failure = batchFailure.get();
-            if (failure != null) throw failure;
+            return skippedTail;
         }
 
         /**

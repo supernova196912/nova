@@ -3273,7 +3273,10 @@ public class MainActivity extends BridgeActivity {
             syncRecord(record);
             emitProgress(record, "downloading", "downloading");
             DownloadTask task = new DownloadTask(record, info, this);
-            synchronized (tasks) { tasks.put(record.itemId, task); }
+            // Un solo worker activo por itemId: se cancela cualquier tarea previa.
+            DownloadTask runningBefore;
+            synchronized (tasks) { runningBefore = tasks.put(record.itemId, task); }
+            if (runningBefore != null) runningBefore.cancel();
             acquireWake();
             executor.execute(task);
             return true;
@@ -3390,13 +3393,58 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        /** Proveedor fijado cuando ya hay avance real (>=3 segmentos válidos
+         *  en disco o >=1 MB bajados): a partir de ahí la descarga nunca
+         *  cambia de servidor ni borra los segmentos, y las renovaciones solo
+         *  aceptan enlaces de ese mismo proveedor. Vacío = sin bloquear aún. */
+        String lockedProviderOf(DownloadRecord record) {
+            if (record == null) return "";
+            String provider = record.provider == null ? "" : record.provider.trim();
+            if (provider.isEmpty()) return "";
+            if (record.bytesDownloaded >= 1_000_000L) return provider;
+            File[] files = new File(vaultDir, record.itemId).listFiles();
+            int segments = 0;
+            if (files != null) {
+                for (File file : files) {
+                    String name = file.getName();
+                    if (name.startsWith("seg_") && name.endsWith(".ts.cnv")
+                            && file.length() > VAULT_NONCE_LENGTH + 512) {
+                        segments += 1;
+                    }
+                }
+            }
+            return segments >= 3 ? provider : "";
+        }
+
+        /** Reescanea los seg_*.ts.cnv presentes en disco antes de emitir
+         *  cualquier estado: bytesDownloaded/totalBytes/progress nunca caen
+         *  a 0 ni retroceden al reanudar, reintentar o renovar el enlace. */
+        private void preserveDiskProgress(DownloadRecord record) {
+            if (record == null) return;
+            File[] files = new File(vaultDir, record.itemId).listFiles();
+            if (files == null) return;
+            long existingBytes = 0;
+            for (File file : files) {
+                String name = file.getName();
+                if (name.startsWith("seg_") && name.endsWith(".ts.cnv")
+                        && file.length() > VAULT_NONCE_LENGTH + 512) {
+                    existingBytes += file.length() - VAULT_NONCE_LENGTH;
+                }
+            }
+            if (existingBytes > record.bytesDownloaded) record.bytesDownloaded = existingBytes;
+            if (record.totalBytes < record.bytesDownloaded) record.totalBytes = record.bytesDownloaded;
+        }
+
         /**
          * Renovación automática del enlace: consulta de nuevo /v1/sources y
          * devuelve un StreamInfo fresco priorizando el mismo servidor/proveedor
-         * que funcionaba y luego el resto de candidatos LAT. null = sin enlace.
+         * que funcionaba y luego el resto de candidatos LAT. Con
+         * requiredProvider (proveedor bloqueado) solo se acepta ese servidor.
+         * null = sin enlace.
          */
-        private StreamInfo renewStreamLink(DownloadRecord record, StreamInfo expired) {
+        private StreamInfo renewStreamLink(DownloadRecord record, StreamInfo expired, String requiredProvider) {
             if (record == null || expired == null) return null;
+            String required = requiredProvider == null ? "" : requiredProvider.trim();
             String base = normalizeHttpUrl(expired.gatewayUrl);
             if (base.isEmpty()) base = gatewayOrigin();
             String key = expired.gatewayKey == null ? "" : expired.gatewayKey.trim();
@@ -3416,6 +3464,12 @@ public class MainActivity extends BridgeActivity {
             for (GatewayCandidate candidate : candidates) {
                 if (cascadeStopped(record.itemId)) return null;
                 if (candidate == null || candidate.url == null || candidate.url.isEmpty()) continue;
+                // Proveedor bloqueado: solo se acepta un enlace fresco del mismo
+                // servidor que ya entregó segmentos (nunca se cambia de CDN).
+                if (!required.isEmpty()
+                        && !required.equalsIgnoreCase(candidate.label == null ? "" : candidate.label)) {
+                    continue;
+                }
                 StreamInfo fresh = "embed".equals(candidate.kind)
                     ? extractEmbedStream(record.itemId, candidate)
                     : directInfoOf(candidate);
@@ -3473,6 +3527,13 @@ public class MainActivity extends BridgeActivity {
                                      String prefetchedJson, List<String> failureLog) {
             if (candidate == null || candidate.url == null || candidate.url.isEmpty()) return false;
             String label = candidate.label == null || candidate.label.isEmpty() ? "servidor" : candidate.label;
+            // Proveedor bloqueado (>=3 segmentos o >=1 MB en disco): los demás
+            // servidores se ignoran para no borrar ni pisar lo ya descargado.
+            String locked = lockedProviderOf(record);
+            if (!locked.isEmpty() && !locked.equalsIgnoreCase(label)) {
+                Log.d("CinenovaVault", "Proveedor bloqueado (" + locked + "); se ignora el candidato " + label);
+                return false;
+            }
             StreamInfo info = "embed".equals(candidate.kind)
                 ? extractEmbedStream(record.itemId, candidate)
                 : directInfoOf(candidate);
@@ -3515,13 +3576,23 @@ public class MainActivity extends BridgeActivity {
         private boolean runCandidateDownload(DownloadRecord record, StreamInfo info) {
             if (record == null || info == null || info.url == null || info.url.isEmpty()) return false;
             synchronized (this) { startedItems.add(record.itemId); }
-            // Proveedor distinto al que bajó los segmentos previos (o salto de HLS a
-            // MP4): los .ts.cnv guardados son incompatibles, se borran antes de empezar.
             String previousProvider = record.provider == null ? "" : record.provider.trim();
             String nextProvider = info.provider == null ? "" : info.provider.trim();
-            if ((!previousProvider.isEmpty() && !nextProvider.isEmpty()
-                    && !previousProvider.equalsIgnoreCase(nextProvider))
-                || ("mp4".equals(info.streamType) && !"mp4".equals(record.streamType))) {
+            String locked = lockedProviderOf(record);
+            // Proveedor bloqueado (>=3 segmentos o >=1 MB en disco): nunca se
+            // cambia de servidor ni se borra lo descargado; la tarea se detiene
+            // en error conservando los .ts.cnv y el Reintentar continúa desde ahí.
+            if (!locked.isEmpty() && !nextProvider.isEmpty() && !locked.equalsIgnoreCase(nextProvider)) {
+                Log.d("CinenovaVault", "Proveedor bloqueado (" + locked + "); se rechaza " + nextProvider);
+                return false;
+            }
+            // Proveedor distinto (o salto de HLS a MP4) sin avance real: solo se
+            // limpian restos de <1 MB; con 3 segmentos o 1 MB bajados los .ts.cnv
+            // jamás se borran aunque el candidato inicial haya cambiado.
+            boolean providerChanged = !previousProvider.isEmpty() && !nextProvider.isEmpty()
+                    && !previousProvider.equalsIgnoreCase(nextProvider);
+            if ((providerChanged || ("mp4".equals(info.streamType) && !"mp4".equals(record.streamType)))
+                    && record.bytesDownloaded < 1_000_000L) {
                 clearVaultSegments(record, new File(vaultDir, record.itemId));
             }
             // source.json renueva las credenciales si venían vacías (descargas viejas).
@@ -3535,10 +3606,14 @@ public class MainActivity extends BridgeActivity {
             record.provider = nextProvider;
             record.status = "downloading";
             record.errorReason = "";
+            preserveDiskProgress(record);
             syncRecord(record);
             emitProgress(record, "downloading", "downloading");
             DownloadTask task = new DownloadTask(record, info, this);
-            synchronized (tasks) { tasks.put(record.itemId, task); }
+            // Un solo worker activo por itemId: se cancela cualquier tarea previa.
+            DownloadTask runningBefore;
+            synchronized (tasks) { runningBefore = tasks.put(record.itemId, task); }
+            if (runningBefore != null) runningBefore.cancel();
             acquireWake();
             try {
                 task.run();
@@ -3760,10 +3835,12 @@ public class MainActivity extends BridgeActivity {
                 info.userAgent = downloadUserAgent(info.userAgent);
                 // Nunca se reutiliza la sesión 127.0.0.1 guardada (el puerto muere con
                 // el proceso): sesión nueva de /v1/sources priorizando el proveedor
-                // que bajó los .ts.cnv ya en disco, conservándolos intactos.
-                StreamInfo fresh = renewStreamLink(record, info);
+                // que bajó los .ts.cnv ya en disco, conservándolos intactos. Con el
+                // proveedor bloqueado solo se acepta ese mismo servidor.
+                String locked = lockedProviderOf(record);
+                StreamInfo fresh = renewStreamLink(record, info, locked);
                 if (fresh != null) {
-                    if (incompatibleResume(info, fresh)) {
+                    if (incompatibleResume(info, fresh) && record.bytesDownloaded < 1_000_000L) {
                         clearVaultSegments(record, new File(vaultDir, itemId));
                     }
                     info = fresh;
@@ -3775,13 +3852,19 @@ public class MainActivity extends BridgeActivity {
                 } else if (isLocalProxyUrl(info.url)) {
                     return result(false, "source_unavailable");
                 }
-                record.provider = info.provider == null ? "" : info.provider;
+                // Con proveedor bloqueado el registro conserva su servidor: los
+                // segmentos en disco siguen siendo válidos para ese CDN.
+                if (locked.isEmpty()) record.provider = info.provider == null ? "" : info.provider;
                 record.status = "downloading";
                 record.errorReason = "";
+                preserveDiskProgress(record);
                 syncRecord(record);
                 emitProgress(record, "downloading");
                 DownloadTask task = new DownloadTask(record, info, this);
-                synchronized (tasks) { tasks.put(itemId, task); }
+                // Un solo worker activo por itemId: se cancela cualquier tarea previa.
+                DownloadTask runningBefore;
+                synchronized (tasks) { runningBefore = tasks.put(itemId, task); }
+                if (runningBefore != null) runningBefore.cancel();
                 acquireWake();
                 executor.execute(task);
                 return result(true, null);
@@ -3793,8 +3876,9 @@ public class MainActivity extends BridgeActivity {
         /**
          * Reintentar: conserva los .ts.cnv válidos ya en disco y pide siempre una
          * sesión nueva de /v1/sources priorizando el mismo proveedor que bajó los
-         * segmentos (nunca reutiliza la URL guardada, menos aún una 127.0.0.1). Si
-         * cambia de proveedor, borra los segmentos previos incompatibles.
+         * segmentos (nunca reutiliza la URL guardada, menos aún una 127.0.0.1).
+         * Con el proveedor bloqueado solo se acepta ese servidor; sin bloqueo y
+         * <1 MB, un proveedor distinto limpia los segmentos incompatibles.
          */
         @JavascriptInterface
         public String retryDownload(String itemId, String gatewayContextJson) {
@@ -3820,6 +3904,9 @@ public class MainActivity extends BridgeActivity {
                 task.awaitCleanup();
             }
             synchronized (this) { startedItems.remove(itemId); }
+            // El progreso parte de los segmentos que ya hay en disco: nunca
+            // cae a 0 % al reintentar (por ejemplo, tras un token vencido al 70 %).
+            preserveDiskProgress(record);
             record.status = "downloading";
             record.errorReason = "";
             syncRecord(record);
@@ -3846,8 +3933,9 @@ public class MainActivity extends BridgeActivity {
                         if (cascadeStopped(itemId)) return;
                         // Nunca se reutiliza la URL guardada (menos aún una sesión
                         // 127.0.0.1 caducada): sesión nueva de /v1/sources con el
-                        // mismo proveedor primero, conservando los .ts.cnv en disco.
-                        StreamInfo fresh = renewStreamLink(pending, stored);
+                        // mismo proveedor primero (bloqueado si ya bajó 3 segmentos
+                        // o 1 MB), conservando los .ts.cnv en disco.
+                        StreamInfo fresh = renewStreamLink(pending, stored, lockedProviderOf(pending));
                         if (fresh != null) {
                             if (runCandidateDownload(pending, fresh)) return;
                             Log.d("CinenovaVault", "Reintento renovado falló; se resuelve de nuevo");
@@ -3985,6 +4073,15 @@ public class MainActivity extends BridgeActivity {
             emitProgress(record, "error");
         }
 
+        /** Progreso solo del worker activo del itemId: ninguna tarea vieja
+         *  (cancelada o sustituida) puede pisar el progreso en pantalla. */
+        void emitProgress(DownloadTask task, DownloadRecord record, String status, String stage) {
+            synchronized (tasks) {
+                if (tasks.get(record.itemId) != task) return;
+            }
+            emitProgress(record, status, stage);
+        }
+
         private void emitProgress(DownloadRecord record, String status) {
             emitProgress(record, status, status);
         }
@@ -4059,9 +4156,12 @@ public class MainActivity extends BridgeActivity {
 
     /** Descarga en segundo plano con reanudación por Range y cifrado al vuelo. */
     private final class DownloadTask implements Runnable {
-        /** Renovaciones automáticas en caliente (token vencido a mitad de
-         *  película): hasta 4 seguidas, siempre del mismo proveedor. */
-        private static final int MAX_LINK_RENEWALS = 4;
+        /** Renovaciones en caliente por descarga completa (token vencido a
+         *  mitad de película): siempre del mismo proveedor bloqueado. */
+        private static final int MAX_LINK_RENEWALS = 10;
+        /** Intentos por renovación para conseguir enlace fresco del mismo
+         *  proveedor bloqueado, esperando 2000 ms entre intentos. */
+        private static final int MAX_PROVIDER_LINK_ATTEMPTS = 5;
         private final DownloadRecord record;
         private final StreamInfo info;
         private final CinenovaVault owner;
@@ -4116,15 +4216,17 @@ public class MainActivity extends BridgeActivity {
                             record.status = "downloading";
                             record.errorReason = "";
                             owner.syncRecord(record);
-                            owner.emitProgress(record, "downloading", "downloading");
+                            owner.emitProgress(this, record, "downloading", "downloading");
                             if (!waitRetry(wait)) return;
                             continue;
                         }
                         Log.d("CinenovaVault", "Descarga fallida " + record.itemId + ": " + reason);
+                        // Error con los seg_*.ts.cnv intactos en disco y el progreso
+                        // actual: Reintentar continúa exactamente desde donde iba.
                         record.status = "error";
                         record.errorReason = reason;
                         owner.syncRecord(record);
-                        owner.emitProgress(record, "error", "error");
+                        owner.emitProgress(this, record, "error", "error");
                         return;
                     }
                 }
@@ -4147,8 +4249,20 @@ public class MainActivity extends BridgeActivity {
             Log.d("CinenovaVault", "Iniciando descarga " + info.streamType + " para " + record.itemId);
             record.status = "downloading";
             record.errorReason = "";
+            // El punto de partida siempre es lo que ya hay en disco: el porcentaje
+            // nunca cae a 0 % ni retrocede al reanudar, reintentar o renovar.
+            if ("m3u8".equals(info.streamType)) {
+                owner.preserveDiskProgress(record);
+            } else {
+                File part = new File(directory, "media.cnv.part");
+                if (part.exists() && part.length() > VAULT_NONCE_LENGTH) {
+                    record.bytesDownloaded = Math.max(record.bytesDownloaded,
+                        part.length() - VAULT_NONCE_LENGTH);
+                    record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
+                }
+            }
             owner.syncRecord(record);
-            owner.emitProgress(record, "downloading", "downloading");
+            owner.emitProgress(this, record, "downloading", "downloading");
             if ("m3u8".equals(info.streamType)) {
                 downloadHls(directory);
             } else {
@@ -4163,7 +4277,7 @@ public class MainActivity extends BridgeActivity {
             record.expiresAt = record.downloadedAt + VAULT_DAY_MS;
             record.errorReason = "";
             owner.syncRecord(record);
-            owner.emitProgress(record, "ready");
+            owner.emitProgress(this, record, "ready", "ready");
         }
 
         private boolean waitRetry(long millis) {
@@ -4409,7 +4523,11 @@ public class MainActivity extends BridgeActivity {
                 offset = 0;
                 owner.cipher.writeHeader(part, nonce);
             }
-            record.totalBytes = Math.max(0, offset + Math.max(0, declared));
+            // Total declarado por el servidor (o el ya registrado si no declara):
+            // totalBytes queda siempre >= bytesDownloaded, sin "26 MB / 23 MB".
+            record.totalBytes = declared >= 0
+                ? Math.max(offset + declared, record.bytesDownloaded)
+                : Math.max(record.totalBytes, record.bytesDownloaded);
             InputStream stream = link.getInputStream();
             inputStream = stream;
             RandomAccessFile output = new RandomAccessFile(part, "rw");
@@ -4424,13 +4542,17 @@ public class MainActivity extends BridgeActivity {
                     owner.cipher.crypt(buffer, read, encoded, position, nonce);
                     output.write(encoded, 0, read);
                     position += read;
-                    record.bytesDownloaded = position;
+                    // Progreso estrictamente monótono; 1 MB bajado fija el proveedor.
+                    record.bytesDownloaded = Math.max(record.bytesDownloaded, position);
+                    if (record.totalBytes < position) record.totalBytes = position;
                     record.progress = record.totalBytes > 0
-                        ? (int) Math.min(100, position * 100 / record.totalBytes) : 0;
+                        ? Math.max(record.progress, (int) Math.min(99, position * 100 / record.totalBytes))
+                        : record.progress;
                     long now = System.currentTimeMillis();
                     if (now - last >= 500) {
+                        lockProviderIfNeeded(0);
                         owner.syncRecord(record);
-                        owner.emitProgress(record, "downloading", "downloading");
+                        owner.emitProgress(this, record, "downloading", "downloading");
                         last = now;
                     }
                 }
@@ -4458,9 +4580,9 @@ public class MainActivity extends BridgeActivity {
         private void downloadHls(File directory) throws IOException {
             while (!cancelled) {
                 try {
-                    // Cada intento recontabiliza desde los segmentos guardados en disco.
-                    record.bytesDownloaded = 0;
-                    record.totalBytes = 0;
+                    // Cada intento parte de los segmentos guardados en disco: el
+                    // progreso registrado nunca se resetea a 0 ni retrocede.
+                    owner.preserveDiskProgress(record);
                     if (info.autoSegments) {
                         downloadAutoHls(directory);
                     } else {
@@ -4477,9 +4599,13 @@ public class MainActivity extends BridgeActivity {
         }
 
         /**
-         * Renueva el enlace vencido: hasta 3 veces por descarga, priorizando el
-         * mismo servidor/proveedor y luego el resto de candidatos LAT. Actualiza
-         * source.json con el enlace fresco y sigue desde los segmentos que faltan.
+         * Renovación del enlace vencido: hasta 5 intentos esperando 2000 ms
+         * entre ellos, aceptando únicamente un enlace del mismo proveedor
+         * (el bloqueado cuando ya bajó 3 segmentos válidos o 1 MB). Nunca
+         * cambia de servidor ni borra lo descargado; si el proveedor no
+         * responde, la tarea se detiene en error con los .ts.cnv intactos.
+         * Actualiza source.json con el enlace fresco y sigue por los
+         * segmentos que faltan.
          */
         private boolean renewLink() {
             if (linkRenewals >= MAX_LINK_RENEWALS) {
@@ -4487,40 +4613,50 @@ public class MainActivity extends BridgeActivity {
                 return false;
             }
             if (cascadeStoppedForTask()) return false;
-            StreamInfo fresh = owner.renewStreamLink(record, info);
-            if (fresh == null || fresh.url == null || fresh.url.isEmpty()) return false;
-            // El nuevo enlace debe servir el mismo tipo de stream que se bajaba.
-            if (fresh.streamType != null && info.streamType != null
-                && !fresh.streamType.equals(info.streamType)) {
-                Log.d("CinenovaVault", "Renovación de otro tipo (" + fresh.streamType + "); se rechaza");
-                return false;
+            String required = owner.lockedProviderOf(record);
+            if (required.isEmpty()) required = info.provider == null ? "" : info.provider.trim();
+            for (int attempt = 1; attempt <= MAX_PROVIDER_LINK_ATTEMPTS; attempt += 1) {
+                if (cancelled || cascadeStoppedForTask()) return false;
+                if (attempt > 1 && !waitRetry(2000L)) return false;
+                StreamInfo fresh = owner.renewStreamLink(record, info, required);
+                if (fresh == null || fresh.url == null || fresh.url.isEmpty()) continue;
+                // El nuevo enlace debe servir el mismo tipo de stream que se bajaba.
+                if (fresh.streamType != null && info.streamType != null
+                        && !fresh.streamType.equals(info.streamType)) {
+                    Log.d("CinenovaVault", "Renovación de otro tipo (" + fresh.streamType + "); se rechaza");
+                    continue;
+                }
+                linkRenewals += 1;
+                info.url = fresh.url;
+                info.referer = fresh.referer;
+                info.origin = fresh.origin;
+                info.userAgent = fresh.userAgent;
+                info.cookie = fresh.cookie;
+                // El proveedor viaja con el enlace: prioridad si el token vuelve a vencer.
+                info.provider = fresh.provider == null ? "" : fresh.provider;
+                info.manifestText = fresh.manifestText == null ? "" : fresh.manifestText;
+                info.segmentUrl = fresh.segmentUrl == null ? "" : fresh.segmentUrl;
+                info.autoSegments = fresh.autoSegments;
+                info.proxyUrl = fresh.proxyUrl == null ? "" : fresh.proxyUrl;
+                // El enlace cambió: la sesión del proxy se registra de nuevo con las
+                // cabeceras exactas frescas (no se reutiliza la sesión anterior).
+                proxyBase = null;
+                try {
+                    writeText(new File(new File(owner.vaultDir, record.itemId), "source.json"),
+                        info.toJson().toString());
+                } catch (IOException error) {
+                    Log.d("CinenovaVault", "source.json no se pudo renovar: " + error.getMessage());
+                }
+                Log.d("CinenovaVault", "Enlace renovado (" + linkRenewals + "/" + MAX_LINK_RENEWALS
+                    + ", intento " + attempt + ") para " + record.itemId
+                    + " (" + required + "): " + info.url);
+                owner.syncRecord(record);
+                owner.emitProgress(this, record, "downloading", "downloading");
+                return true;
             }
-            linkRenewals += 1;
-            info.url = fresh.url;
-            info.referer = fresh.referer;
-            info.origin = fresh.origin;
-            info.userAgent = fresh.userAgent;
-            info.cookie = fresh.cookie;
-            // El proveedor viaja con el enlace: prioridad si el token vuelve a vencer.
-            info.provider = fresh.provider == null ? "" : fresh.provider;
-            info.manifestText = fresh.manifestText == null ? "" : fresh.manifestText;
-            info.segmentUrl = fresh.segmentUrl == null ? "" : fresh.segmentUrl;
-            info.autoSegments = fresh.autoSegments;
-            info.proxyUrl = fresh.proxyUrl == null ? "" : fresh.proxyUrl;
-            // El enlace cambió: la sesión del proxy se registra de nuevo con las
-            // cabeceras exactas frescas (no se reutiliza la sesión anterior).
-            proxyBase = null;
-            try {
-                writeText(new File(new File(owner.vaultDir, record.itemId), "source.json"),
-                    info.toJson().toString());
-            } catch (IOException error) {
-                Log.d("CinenovaVault", "source.json no se pudo renovar: " + error.getMessage());
-            }
-            Log.d("CinenovaVault", "Enlace renovado (" + linkRenewals + "/" + MAX_LINK_RENEWALS + ") para "
-                + record.itemId + ": " + info.url);
-            owner.syncRecord(record);
-            owner.emitProgress(record, "downloading", "downloading");
-            return true;
+            Log.d("CinenovaVault", "El proveedor " + required + " no respondió tras "
+                + MAX_PROVIDER_LINK_ATTEMPTS + " intentos para " + record.itemId);
+            return false;
         }
 
         /** true si el usuario pausó o borró la descarga mientras se renovaba el enlace. */
@@ -4537,7 +4673,7 @@ public class MainActivity extends BridgeActivity {
             String playlist = embedded ? info.manifestText : fetchText(downloadBaseUrl());
             String baseUrl = embedded ? info.url : downloadBaseUrl();
             Log.d("CinenovaVault", "Descargando HLS (" + (embedded ? "manifiesto Blob" : "playlist HTTP") + "): " + info.url);
-            owner.emitProgress(record, "downloading", "downloading");
+            owner.emitProgress(this, record, "downloading", "downloading");
             if (playlist.contains("#EXT-X-STREAM-INF")) {
                 String variant = bestHlsVariant(playlist, baseUrl);
                 if (variant != null && !variant.equals(baseUrl)) {
@@ -4601,10 +4737,10 @@ public class MainActivity extends BridgeActivity {
                 }
             }
             if (totalSegments == 0) throw new IOException("Playlist HLS sin segmentos");
-            record.bytesDownloaded = existingBytes;
-            record.totalBytes = Math.max(record.totalBytes, existingBytes);
-            record.progress = (int) Math.min(99, doneSegments * 100L / totalSegments);
-            // Descarga paralela de los pendientes: 4 hilos, .tmp + rename atómico.
+            // Reconteo monótono: bytes reales en disco, total estimado por
+            // segmentos completados y porcentaje que nunca retrocede.
+            updateMonotonicProgress(existingBytes, 0L, doneSegments, totalSegments);
+            // Descarga paralela de los pendientes: 2 hilos, .tmp + rename atómico.
             if (!pending.isEmpty() && !cancelled) {
                 downloadSegmentsParallel(directory, pending, existingBytes, doneSegments, totalSegments);
             }
@@ -4620,20 +4756,25 @@ public class MainActivity extends BridgeActivity {
         }
 
         /**
-         * Descarga paralela de segmentos con 4 hilos: cada uno escribe .cnv.tmp y
-         * renombra al terminar (nunca quedan truncados al pausar o cortar la red).
-         * El token vencido (HTTP 401/403/410) aborta el lote entero sin marcar
-         * error para renovar la sesión en caliente y seguir por los que faltan.
-         * El progreso se actualiza con contadores atómicos y se emite cada 500 ms;
-         * cancelled/paused detiene los 4 hilos de inmediato.
+         * Descarga paralela de segmentos con 2 hilos (4 disparaban los límites
+         * anti-DDoS 403/429/503 de servidores como Vimeos o Videoapp): cada uno
+         * escribe .cnv.tmp y renombra al terminar (nunca quedan truncados al
+         * pausar o cortar la red). La renovación del token solo se dispara si
+         * fallan al menos 2 segmentos distintos con HTTP 401/403/410; un fallo
+         * puntual se reintenta por segmento (hasta 5 veces) sin abortar el
+         * lote. El progreso se actualiza con contadores atómicos y se emite
+         * cada 500 ms; cancelled/paused detiene los hilos de inmediato.
          */
         private void downloadSegmentsParallel(File directory, List<String[]> pending,
                                                long existingBytes, int existingCount, int totalSegments)
                 throws IOException {
-            ExecutorService pool = Executors.newFixedThreadPool(4);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
             AtomicLong newBytes = new AtomicLong(0);
             AtomicInteger completed = new AtomicInteger(existingCount);
             AtomicBoolean linkExpired = new AtomicBoolean(false);
+            // Segmentos distintos que devolvieron 401/403/410: con >=2 se renueva
+            // el token; un fallo aislado no cuenta (no fue un token vencido).
+            final List<String> expiredSegments = new CopyOnWriteArrayList<>();
             AtomicReference<IOException> batchFailure = new AtomicReference<>(null);
             try {
                 for (String[] segment : pending) {
@@ -4652,10 +4793,13 @@ public class MainActivity extends BridgeActivity {
                             if (!tmp.renameTo(target)) throw new IOException("No se pudo finalizar " + name);
                             newBytes.addAndGet(bytes.length);
                             completed.incrementAndGet();
+                            // 3 segmentos válidos o 1 MB bajado: proveedor fijado (bloqueo).
+                            lockProviderIfNeeded(completed.get());
                         } catch (IOException error) {
                             if (error instanceof LinkExpiredException) {
-                                // Token vencido a mitad de película: renovar sin error visible.
-                                linkExpired.set(true);
+                                // Token vencido: solo renueva si fallan >=2 segmentos distintos.
+                                if (!expiredSegments.contains(name)) expiredSegments.add(name);
+                                if (expiredSegments.size() >= 2) linkExpired.set(true);
                             } else if (batchFailure.compareAndSet(null, error)) {
                                 Log.d("CinenovaVault", "Segmento fallido (" + name + "): " + error.getMessage());
                             }
@@ -4675,36 +4819,41 @@ public class MainActivity extends BridgeActivity {
                     cancelled = true;
                 }
                 long now = System.currentTimeMillis();
-                record.bytesDownloaded = existingBytes + newBytes.get();
-                record.progress = (int) Math.min(99, completed.get() * 100L / totalSegments);
-                record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
+                updateMonotonicProgress(existingBytes, newBytes.get(), completed.get(), totalSegments);
                 if (!cancelled && now - last >= 500) {
                     owner.syncRecord(record);
-                    owner.emitProgress(record, "downloading", "downloading");
+                    owner.emitProgress(this, record, "downloading", "downloading");
                     last = now;
                 }
                 if (cancelled && pool.isTerminated()) break;
             }
             if (cancelled) return;
             // Contabilización final exacta antes de generar el índice local.
-            record.bytesDownloaded = existingBytes + newBytes.get();
-            record.progress = (int) Math.min(99, completed.get() * 100L / totalSegments);
+            updateMonotonicProgress(existingBytes, newBytes.get(), completed.get(), totalSegments);
             if (linkExpired.get()) throw new LinkExpiredException("HTTP 403 (token vencido)");
+            // Un único 401/403/410 aislado no renueva el token: el lote se reintenta
+            // desde los segmentos en disco y ese segmento suelto se vuelve a pedir.
+            if (!expiredSegments.isEmpty()) {
+                throw new IOException("Segmento aislado rechazado (" + expiredSegments.get(0) + ")");
+            }
             IOException failure = batchFailure.get();
             if (failure != null) throw failure;
         }
 
         /**
-         * GET de un segmento con reintentos propios (4 intentos, esperas de
-         * 800/1600/3000 ms), sin tocar la conexión compartida del mp4/manifiesto:
-         * cada hilo registra su conexión en activeLinks para que cancel() la
-         * corte de inmediato. El token vencido (401/403/410) sube al instante.
+         * GET de un segmento con reintentos propios (hasta 5 intentos, esperas
+         * de 700/1500/3000/5000 ms ante errores de red, SocketTimeoutException
+         * o HTTP 429/500/502/503/504), sin tocar la conexión compartida del
+         * mp4/manifiesto: cada hilo registra su conexión en activeLinks para
+         * que cancel() la corte de inmediato. El token vencido (401/403/410)
+         * sube al instante sin gastar reintentos.
          */
         private byte[] fetchSegment(String url) throws IOException {
             IOException last = null;
-            for (int attempt = 0; attempt < 4; attempt += 1) {
+            for (int attempt = 0; attempt < 5; attempt += 1) {
                 if (attempt > 0) {
-                    long wait = attempt == 1 ? 800L : attempt == 2 ? 1600L : 3000L;
+                    long wait = attempt == 1 ? 700L : attempt == 2 ? 1500L
+                        : attempt == 3 ? 3000L : 5000L;
                     if (!waitRetry(wait)) throw new IOException("Descarga cancelada");
                 }
                 if (cancelled) throw new IOException("Descarga cancelada");
@@ -4758,6 +4907,7 @@ public class MainActivity extends BridgeActivity {
             lines.add("#EXT-X-TARGETDURATION:10");
             lines.add("#EXT-X-MEDIA-SEQUENCE:0");
             int index = 0;
+            long autoBytes = 0;
             long last = System.currentTimeMillis();
             for (int number = start; number < start + 3000; number += 1) {
                 if (cancelled) return;
@@ -4769,7 +4919,10 @@ public class MainActivity extends BridgeActivity {
                 if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH + 512) {
                     lines.add("#EXTINF:1.0,");
                     lines.add(name);
-                    record.bytesDownloaded += existing.length() - VAULT_NONCE_LENGTH;
+                    // Se recontabiliza desde el disco con un acumulador propio:
+                    // nunca se suma dos veces lo ya descargado ni cae a 0.
+                    autoBytes += existing.length() - VAULT_NONCE_LENGTH;
+                    record.bytesDownloaded = Math.max(record.bytesDownloaded, autoBytes);
                     record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
                     continue;
                 }
@@ -4782,13 +4935,16 @@ public class MainActivity extends BridgeActivity {
                 owner.cipher.writeEncrypted(existing, segment);
                 lines.add("#EXTINF:1.0,");
                 lines.add(name);
-                record.bytesDownloaded += segment.length;
+                autoBytes += segment.length;
+                record.bytesDownloaded = Math.max(record.bytesDownloaded, autoBytes);
                 record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
-                record.progress = Math.min(99, index);
+                record.progress = Math.max(record.progress, Math.min(99, index));
+                // 3 segmentos válidos o 1 MB bajado: proveedor fijado (bloqueo).
+                lockProviderIfNeeded(index);
                 long now = System.currentTimeMillis();
                 if (now - last >= 500) {
                     owner.syncRecord(record);
-                    owner.emitProgress(record, "downloading", "downloading");
+                    owner.emitProgress(this, record, "downloading", "downloading");
                     last = now;
                 }
             }
@@ -4812,6 +4968,36 @@ public class MainActivity extends BridgeActivity {
             if (segment[0] == '<') {
                 Log.d("CinenovaVault", "Segmento con HTML en vez de video: " + url);
                 throw new IOException("El servidor devolvió una página de error");
+            }
+        }
+
+        /** Progreso estrictamente monótono: el total se estima con los bytes y
+         *  segmentos ya completados (nunca "26 MB / 23 MB"), totalBytes queda
+         *  siempre >= bytesDownloaded y el porcentaje jamás retrocede. */
+        private void updateMonotonicProgress(long existingBytes, long newBytes,
+                                             int completedSegments, int totalSegments) {
+            long currentBytes = existingBytes + newBytes;
+            long estimatedTotal = completedSegments > 0
+                ? Math.max(currentBytes, (currentBytes * totalSegments) / completedSegments)
+                : Math.max(record.totalBytes, currentBytes);
+            record.bytesDownloaded = Math.max(record.bytesDownloaded, currentBytes);
+            record.totalBytes = Math.max(estimatedTotal, record.bytesDownloaded);
+            record.progress = Math.max(record.progress,
+                (int) Math.min(99, completedSegments * 100L / totalSegments));
+        }
+
+        /** Fija el proveedor (bloqueo) en cuanto hay 3 segmentos válidos o 1 MB
+         *  bajados: a partir de ahí la descarga nunca cambia de servidor. */
+        private void lockProviderIfNeeded(int completedSegments) {
+            String candidate = info.provider == null ? "" : info.provider.trim();
+            if (candidate.isEmpty()) candidate = hostLabel(info.url == null ? "" : info.url);
+            if (candidate.isEmpty()) return;
+            String current = record.provider == null ? "" : record.provider.trim();
+            if (candidate.equalsIgnoreCase(current)) return;
+            if (completedSegments >= 3 || record.bytesDownloaded >= 1_000_000L) {
+                record.provider = candidate;
+                owner.syncRecord(record);
+                Log.d("CinenovaVault", "Proveedor fijado para " + record.itemId + ": " + candidate);
             }
         }
 

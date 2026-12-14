@@ -1556,10 +1556,19 @@ public class MainActivity extends BridgeActivity {
                         @Override
                         public void onPageFinished(WebView view, String url) {
                             try { view.evaluateJavascript(embedProbeJs(), null); } catch (Exception ignored) {}
-                            // Toque táctil real (180,320) a los 1200/2800 ms: algunos
-                            // reproductores exigen un gesto nativo además del clic JS.
-                            scheduleNativeTap(view, 1200L);
-                            scheduleNativeTap(view, 2800L);
+                            // 3 toques táctiles reales (180,320) a los 1000/2600/4800 ms:
+                            // atraviesa embeds que exigen 1-2 clics previos y gesto nativo.
+                            scheduleNativeTap(view, 1000L);
+                            scheduleNativeTap(view, 2600L);
+                            scheduleNativeTap(view, 4800L);
+                            // Reinyección cada 1500 ms hasta 12000 ms: los embeds
+                            // recrean iframes/hook al navegar capas internas.
+                            for (long delay = 1500L; delay <= 12000L; delay += 1500L) {
+                                view.postDelayed(() -> {
+                                    if (finished.get()) return;
+                                    try { view.evaluateJavascript(embedProbeJs(), null); } catch (Exception ignored) {}
+                                }, delay);
+                            }
                         }
 
                         @Override
@@ -1640,7 +1649,12 @@ public class MainActivity extends BridgeActivity {
             try { hidden.destroy(); } catch (Exception ignored) {}
         }
 
-        /** Hook ligero: fetch/XHR/media.src/source.src + clic automático en botones centrales de play. */
+        /**
+         * Hook completo: fetch/XHR/media.src/source.src, Blobs #EXTM3U de
+         * URL.createObjectURL, propiedades file/src/source de jwplayer/Artplayer/
+         * Plyr/videojs, ocultado de overlays transparentes y clic automático en
+         * los botones centrales de play (funciona en window y sub-iframes).
+         */
         private String embedProbeJs() {
             return "(function(){"
                 + "var REQ=" + JSONObject.quote(requestId) + ";"
@@ -1649,12 +1663,15 @@ public class MainActivity extends BridgeActivity {
                 + "function looks(u){try{u=String(u||'').toLowerCase();if(u.indexOf('http://')!==0&&u.indexOf('https://')!==0)return false;if(u.indexOf('eltiopelis')>=0)return false;var p=u.split('#')[0].split('?')[0];if(p.slice(-3)==='.ts'||p.slice(-4)==='.m4s'||p.slice(-4)==='.aac')return false;return p.indexOf('.m3u8')>=0||p.indexOf('.mp4')>=0||p.indexOf('/master')>=0||p.indexOf('/playlist')>=0||p.indexOf('/manifest')>=0;}catch(e){return false;}}"
                 + "function report(win,u){try{u=String(u||'');if(!looks(u))return;var a=api(win);if(a)a.reportStream(REQ,u,here(win));}catch(e){}}"
                 + "function mute(win){try{var proto=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(proto&&!proto.__cnEmbedMuted){var op=proto.play;proto.play=function(){try{this.muted=true;this.volume=0;}catch(e){}return op.apply(this,arguments);};proto.__cnEmbedMuted=true;}var nodes=win.document.querySelectorAll('video,audio');for(var i=0;i<nodes.length;i++){try{nodes[i].muted=true;nodes[i].volume=0;}catch(e){}}}catch(e){}}"
-                + "function clickPlay(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){try{var jp=win.jwplayer();if(jp&&jp.play)jp.play();}catch(e){}}var vids=doc.querySelectorAll('video');for(var v=0;v<vids.length;v++){try{var pr=vids[v].play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}}var sels=['.pbtn','#pbtn','.vjs-big-play-button','.plyr__control--overlaid','[class*=\"play\" i]','button'];for(var s=0;s<sels.length;s++){var found=doc.querySelectorAll(sels[s]);for(var b=0;b<found.length;b++){var btn=found[b];if(btn.__cnEmbedClick)continue;btn.__cnEmbedClick=true;try{btn.click();}catch(e){}}}}catch(e){}}"
-                + "function hook(win){try{if(!win||!win.document)return;mute(win);clickPlay(win);if(win.__cnEmbedHook===win.document)return;win.__cnEmbedHook=win.document;"
+                + "function overlays(win){try{var doc=win.document;if(!doc)return;var vw=(win.innerWidth||(doc.documentElement&&doc.documentElement.clientWidth)||360),vh=(win.innerHeight||(doc.documentElement&&doc.documentElement.clientHeight)||640);var all=doc.querySelectorAll('div,section,aside');for(var i=0;i<all.length;i++){try{var el=all[i];if(!el.style||el.__cnOverlayOk)continue;if(el.querySelector&&el.querySelector('video'))continue;var z=0;try{z=parseInt(win.getComputedStyle(el).zIndex,10)||0;}catch(e){}if(z<100)continue;var r=el.getBoundingClientRect();if(r.width>vw*0.7&&r.height>vh*0.7){el.style.setProperty('pointer-events','none','important');var op=1;try{op=parseFloat(win.getComputedStyle(el).opacity);}catch(e){}if(op<0.06)el.style.setProperty('visibility','hidden','important');el.__cnOverlayOk=true;}}catch(e){}}}catch(e){}}"
+                + "function players(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){var ids=doc.querySelectorAll('[id]');for(var i=0;i<ids.length;i++){try{var pl=win.jwplayer(ids[i].id);if(!pl)continue;var f='';try{var it=pl.getPlaylistItem();if(it)f=it.file||(it.sources&&it.sources[0]?it.sources[0].file:'');}catch(e){}if(!f){try{var q=pl.getPlaylist();if(q&&q.length)f=q[0].file||(q[0].sources&&q[0].sources[0]?q[0].sources[0].file:'');}catch(e){}}if(f)report(win,f);}catch(e){}}}try{if(win.Artplayer&&win.Artplayer.instances){var ks=Object.keys(win.Artplayer.instances);for(var k=0;k<ks.length;k++){try{var a=win.Artplayer.instances[ks[k]];if(a&&a.option&&a.option.url)report(win,a.option.url);}catch(e){}}}}catch(e){}try{if(win.Plyr&&win.Plyr.players){var ps=Object.keys(win.Plyr.players);for(var p=0;p<ps.length;p++){try{var y=win.Plyr.players[ps[p]];if(!y)continue;if(y.url)report(win,y.url);var sc=y.source&&y.source.sources;if(sc&&sc.length&&sc[0].src)report(win,sc[0].src);}catch(e){}}}}catch(e){}try{if(typeof win.videojs==='function'){var vs=doc.querySelectorAll('video-js,video');for(var v=0;v<vs.length;v++){try{var pj=win.videojs(vs[v]);if(pj&&pj.cache_&&pj.cache_.sources){for(var s=0;s<pj.cache_.sources.length;s++){if(pj.cache_.sources[s]&&pj.cache_.sources[s].src)report(win,pj.cache_.sources[s].src);}}}catch(e){}}}}catch(e){}}catch(e){}}"
+                + "function clickPlay(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){try{var jp=win.jwplayer();if(jp&&jp.play)jp.play();}catch(e){}}var vids=doc.querySelectorAll('video');for(var v=0;v<vids.length;v++){try{var pr=vids[v].play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}}var sels=['#pbtn','.pbtn','.vjs-big-play-button','.jw-icon-display','.plyr__control--overlaid','[class*=\"play\" i]','video'];for(var s=0;s<sels.length;s++){var found=doc.querySelectorAll(sels[s]);for(var b=0;b<found.length;b++){var btn=found[b];if(btn.__cnEmbedClick)continue;btn.__cnEmbedClick=true;try{btn.click();}catch(e){}}}}catch(e){}}"
+                + "function hook(win){try{if(!win||!win.document)return;mute(win);clickPlay(win);overlays(win);players(win);if(win.__cnEmbedHook===win.document)return;win.__cnEmbedHook=win.document;"
                 + "var of=win.fetch;if(typeof of==='function'){win.fetch=function(){var u=arguments[0];try{u=typeof u==='string'?u:(u&&u.url)||String(u);}catch(e){}report(win,u);return of.apply(this,arguments);};}"
                 + "var X=win.XMLHttpRequest;if(X&&X.prototype&&!X.prototype.__cnEmbedOpen){var oo=X.prototype.open;X.prototype.open=function(m,u){try{report(win,u);}catch(e){}return oo.apply(this,arguments);};X.prototype.__cnEmbedOpen=true;}"
                 + "var ME=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(ME&&!ME.__cnEmbedSrc){try{var d=Object.getOwnPropertyDescriptor(ME,'src');if(d&&d.set){Object.defineProperty(ME,'src',{configurable:true,get:function(){return d.get.call(this);},set:function(v){try{report(win,v);}catch(e){}return d.set.call(this,v);}});}}catch(e){}ME.__cnEmbedSrc=true;}"
                 + "var SE=win.HTMLSourceElement&&win.HTMLSourceElement.prototype;if(SE&&!SE.__cnEmbedSrc){try{var sd=Object.getOwnPropertyDescriptor(SE,'src');if(sd&&sd.set){Object.defineProperty(SE,'src',{configurable:true,get:function(){return sd.get.call(this);},set:function(v){try{report(win,v);}catch(e){}return sd.set.call(this,v);}});}}catch(e){}SE.__cnEmbedSrc=true;}"
+                + "var U=win.URL||win.webkitURL;if(U&&typeof U.createObjectURL==='function'&&!U.__cnEmbedBlob){try{var ou=U.createObjectURL;U.createObjectURL=function(obj){try{if(obj&&typeof obj.text==='function'){obj.text().then(function(t){try{var s=String(t||'');if(s.indexOf('#EXTM3U')===0){var ls=s.split(/\\r?\\n/);for(var i=0;i<ls.length;i++){var ln=ls[i].trim();if(ln&&ln.indexOf('#')!==0&&ln.indexOf('http')===0)report(win,ln);}}catch(e){}}).catch(function(){});}}catch(e){}return ou.apply(this,arguments);};U.__cnEmbedBlob=true;}catch(e){}}"
                 + "}catch(e){}}"
                 + "function walk(win){try{hook(win);var frames=win.document.querySelectorAll('iframe,frame');for(var i=0;i<frames.length;i++){try{walk(frames[i].contentWindow);}catch(e){}}}catch(e){}}"
                 + "if(!window.__cnEmbedTimer)window.__cnEmbedTimer=setInterval(function(){walk(window);},500);walk(window);return true;})()";
@@ -2083,19 +2100,28 @@ public class MainActivity extends BridgeActivity {
                 + "function reportManifest(win,t,u){try{var s=String(t||'');var b=String(u||here(win));if(!isM3u8(s)||skip(b))return;var a=api(win);if(a)a.reportDetectedManifest(ITEM,s,b,String((win.navigator&&win.navigator.userAgent)||navigator.userAgent||''));}catch(e){}}"
                 + "function maybeText(win,u,ct,res){var lower=text(u),type=text(ct),len=0;try{len=Number(res.headers.get('content-length'))||0;}catch(e){}if(lower.indexOf('.mp4')>=0||lower.indexOf('.webm')>=0||type.indexOf('video/')>=0||type.indexOf('image/')>=0)return;if(lower.indexOf('.m3u8')>=0||lower.indexOf('playlist')>=0||lower.indexOf('master')>=0||lower.indexOf('manifest')>=0||lower.indexOf('index-')>=0||lower.indexOf('.txt')>=0||type.indexOf('text/plain')>=0||type.indexOf('octet-stream')>=0||!ct||(len>0&&len<1048576)){try{res.clone().text().then(function(body){if(isM3u8(body))reportManifest(win,body,u);}).catch(function(){});}catch(e){}}}"
                 + "function silence(win){try{var doc=win.document;if(!doc)return;var proto=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(proto&&!proto.__cnVaultMutedPlay){var originalPlay=proto.play;proto.play=function(){try{this.muted=true;this.volume=0;}catch(e){}return originalPlay.apply(this,arguments);};proto.__cnVaultMutedPlay=true;}var nodes=doc.querySelectorAll('video,audio');for(var i=0;i<nodes.length;i++){try{var el=nodes[i];el.muted=true;el.volume=0;el.removeAttribute('autoplay');el.style.visibility='hidden';}catch(e){}}}catch(e){}}"
-                + "function autoPlay(win){try{var doc=win.document;if(!doc)return;var sels=['#pbtn','.pbtn','[data-play]','.jw-icon-display','button[aria-label*=\"Play\" i]'];for(var i=0;i<sels.length;i++){var buttons=doc.querySelectorAll(sels[i]);for(var j=0;j<buttons.length;j++){var button=buttons[j];if(button.__cnAutoClicked)continue;button.__cnAutoClicked=true;try{button.click();}catch(e){}}}}catch(e){}}"
-                + "function hookWindow(win){try{if(!win)return;if(win.__cnVaultHook&&win.__cnVaultDoc===win.document){silence(win);autoPlay(win);return;}win.__cnVaultHook=true;win.__cnVaultDoc=win.document;"
+                + "function autoPlay(win){try{var doc=win.document;if(!doc)return;var vids=doc.querySelectorAll('video');for(var v=0;v<vids.length;v++){try{var pr=vids[v].play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}}var sels=['#pbtn','.pbtn','.vjs-big-play-button','.jw-icon-display','.plyr__control--overlaid','[class*=\"play\" i]','[data-play]','button[aria-label*=\"Play\" i]'];for(var i=0;i<sels.length;i++){var buttons=doc.querySelectorAll(sels[i]);for(var j=0;j<buttons.length;j++){var button=buttons[j];if(button.__cnAutoClicked)continue;button.__cnAutoClicked=true;try{button.click();}catch(e){}}}}catch(e){}}"
+                + "function overlays(win){try{var doc=win.document;if(!doc)return;var vw=(win.innerWidth||(doc.documentElement&&doc.documentElement.clientWidth)||360),vh=(win.innerHeight||(doc.documentElement&&doc.documentElement.clientHeight)||640);var all=doc.querySelectorAll('div,section,aside');for(var i=0;i<all.length;i++){try{var el=all[i];if(!el.style||el.__cnVaultOverlayOk)continue;if(el.querySelector&&el.querySelector('video'))continue;var z=0;try{z=parseInt(win.getComputedStyle(el).zIndex,10)||0;}catch(e){}if(z<100)continue;var r=el.getBoundingClientRect();if(r.width>vw*0.7&&r.height>vh*0.7){el.style.setProperty('pointer-events','none','important');var op=1;try{op=parseFloat(win.getComputedStyle(el).opacity);}catch(e){}if(op<0.06)el.style.setProperty('visibility','hidden','important');el.__cnVaultOverlayOk=true;}}catch(e){}}}catch(e){}}"
+                + "function players(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){var ids=doc.querySelectorAll('[id]');for(var i=0;i<ids.length;i++){try{var pl=win.jwplayer(ids[i].id);if(!pl)continue;var f='';try{var it=pl.getPlaylistItem();if(it)f=it.file||(it.sources&&it.sources[0]?it.sources[0].file:'');}catch(e){}if(!f){try{var q=pl.getPlaylist();if(q&&q.length)f=q[0].file||(q[0].sources&&q[0].sources[0]?q[0].sources[0].file:'');}catch(e){}}if(f)reportStream(win,f);}catch(e){}}}try{if(win.Artplayer&&win.Artplayer.instances){var ks=Object.keys(win.Artplayer.instances);for(var k=0;k<ks.length;k++){try{var a=win.Artplayer.instances[ks[k]];if(a&&a.option&&a.option.url)reportStream(win,a.option.url);}catch(e){}}}}catch(e){}try{if(win.Plyr&&win.Plyr.players){var ps=Object.keys(win.Plyr.players);for(var p=0;p<ps.length;p++){try{var y=win.Plyr.players[ps[p]];if(!y)continue;if(y.url)reportStream(win,y.url);var sc=y.source&&y.source.sources;if(sc&&sc.length&&sc[0].src)reportStream(win,sc[0].src);}catch(e){}}}}catch(e){}try{if(typeof win.videojs==='function'){var vs=doc.querySelectorAll('video-js,video');for(var v=0;v<vs.length;v++){try{var pj=win.videojs(vs[v]);if(pj&&pj.cache_&&pj.cache_.sources){for(var s=0;s<pj.cache_.sources.length;s++){if(pj.cache_.sources[s]&&pj.cache_.sources[s].src)reportStream(win,pj.cache_.sources[s].src);}}}catch(e){}}}}catch(e){}}catch(e){}}"
+                + "function hookWindow(win){try{if(!win)return;if(win.__cnVaultHook&&win.__cnVaultDoc===win.document){silence(win);autoPlay(win);overlays(win);players(win);return;}win.__cnVaultHook=true;win.__cnVaultDoc=win.document;"
                 + "var of=win.fetch;if(typeof of==='function'){win.fetch=function(){var args=arguments;var u=args[0];try{u=typeof u==='string'?u:(u&&u.url)||String(u);}catch(e){}var pending=of.apply(this,args);if(!pending||typeof pending.then!=='function')return pending;return pending.then(function(res){try{var ct=res.headers&&res.headers.get?res.headers.get('content-type'):'';if(isMediaType(ct))reportStream(win,u);else maybeText(win,u,ct,res);}catch(e){}return res;});};}"
                 + "var OX=win.XMLHttpRequest;if(OX&&OX.prototype){var oo=OX.prototype.open,os=OX.prototype.send;OX.prototype.open=function(m,u){this.__cnUrl=u;return oo.apply(this,arguments);};OX.prototype.send=function(){var xhr=this;try{xhr.addEventListener('load',function(){try{var ct=xhr.getResponseHeader('content-type')||'';var u=xhr.responseURL||xhr.__cnUrl||'';if(isMediaType(ct)){reportStream(win,u);}else{var lower=text(u),type=text(ct);if(lower.indexOf('.mp4')<0&&lower.indexOf('.webm')<0&&type.indexOf('video/')<0&&type.indexOf('image/')<0&&(lower.indexOf('.m3u8')>=0||lower.indexOf('playlist')>=0||lower.indexOf('master')>=0||lower.indexOf('manifest')>=0||lower.indexOf('index-')>=0||lower.indexOf('.txt')>=0||type.indexOf('text/plain')>=0||type.indexOf('octet-stream')>=0||!ct)){var body='';try{if(xhr.responseType===''||xhr.responseType==='text')body=xhr.responseText||'';}catch(e){}if(isM3u8(body))reportManifest(win,body,u);}}}catch(e){}});}catch(e){}return os.apply(this,arguments);};}"
                 + "var U=win.URL;if(U&&typeof U.createObjectURL==='function'){var ou=U.createObjectURL;U.createObjectURL=function(obj){try{if(obj&&typeof obj.text==='function'){obj.text().then(function(t){reportManifest(win,t,here(win));}).catch(function(){});}}catch(e){}return ou.apply(this,arguments);};}"
-                + "silence(win);autoPlay(win);}catch(e){}}"
+                + "silence(win);autoPlay(win);overlays(win);players(win);}catch(e){}}"
                 + "function installAt(win){try{hookWindow(win);var doc=win.document;var frames=doc.querySelectorAll('iframe,frame');for(var i=0;i<frames.length;i++){try{installAt(frames[i].contentWindow);}catch(e){}}}catch(e){}}"
                 + "if(!window.__cnVaultTimer)window.__cnVaultTimer=setInterval(function(){installAt(window);},500);installAt(window);return true;})()";
         }
 
+        /** Un golpe por página: oculta overlays transparentes, clica los botones de
+         *  play conocidos y reproduce el <video> (silenciado). */
         private static final String AUTOPLAY_JS = "(function(){"
-            + "var sels=['#pbtn','.play-btn','[data-play]','.vjs-big-play-button','.jw-display-icon-container'];"
-            + "for(var i=0;i<sels.length;i++){var b=document.querySelector(sels[i]);if(b){try{b.click();}catch(e){}break;}}"
+            + "try{var vw=(window.innerWidth||360),vh=(window.innerHeight||640);var all=document.querySelectorAll('div,section,aside');"
+            + "for(var i=0;i<all.length;i++){try{var el=all[i];if(!el.style||(el.querySelector&&el.querySelector('video')))continue;"
+            + "var z=0;try{z=parseInt(getComputedStyle(el).zIndex,10)||0;}catch(e){}if(z<100)continue;var r=el.getBoundingClientRect();"
+            + "if(r.width>vw*0.7&&r.height>vh*0.7){el.style.setProperty('pointer-events','none','important');"
+            + "var op=1;try{op=parseFloat(getComputedStyle(el).opacity);}catch(e){}if(op<0.06)el.style.setProperty('visibility','hidden','important');}}catch(e){}}}catch(e){}"
+            + "var sels=['#pbtn','.pbtn','.play-btn','[data-play]','.vjs-big-play-button','.jw-display-icon-container','.jw-icon-display','.plyr__control--overlaid','[class*=\"play\" i]'];"
+            + "for(var i=0;i<sels.length;i++){try{var bs=document.querySelectorAll(sels[i]);for(var j=0;j<bs.length;j++){try{bs[j].click();}catch(e){}}}catch(e){}}"
             + "var v=document.querySelector('video');if(v){try{v.muted=true;var p=v.play();if(p&&p.catch)p.catch(function(){});}catch(e){}}"
             + "var mid=document.elementFromPoint((window.innerWidth||2)/2,(window.innerHeight||2)/2);"
             + "if(mid){try{mid.click();}catch(e){}}return true;})()";
@@ -2170,14 +2196,14 @@ public class MainActivity extends BridgeActivity {
                     final Runnable autoplay = () -> {
                         if (destroyed[0]) return;
                         try { probe.evaluateJavascript(AUTOPLAY_JS, null); } catch (Exception ignored) {}
+                        // Toque nativo real en (180,320): algunos embeds exigen 1-2
+                        // clics previos más un gesto táctil para activar el reproductor.
                         try {
                             long now = SystemClock.uptimeMillis();
-                            float x = Math.max(0.5f, probe.getWidth() / 2f);
-                            float y = Math.max(0.5f, probe.getHeight() / 2f);
-                            MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
+                            MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 180f, 320f, 0);
                             probe.dispatchTouchEvent(down);
                             down.recycle();
-                            MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, x, y, 0);
+                            MotionEvent up = MotionEvent.obtain(now, now, MotionEvent.ACTION_UP, 180f, 320f, 0);
                             probe.dispatchTouchEvent(up);
                             up.recycle();
                         } catch (Exception ignored) {}
@@ -2199,8 +2225,17 @@ public class MainActivity extends BridgeActivity {
                         public void onPageFinished(WebView view, String url) {
                             Log.d("CinenovaVault", "Extractor listo: " + url);
                             try { view.evaluateJavascript(detectionJs(), null); } catch (Exception ignored) {}
-                            view.postDelayed(autoplay, 1200L);
-                            view.postDelayed(autoplay, 2800L);
+                            // 3 toques nativos (180,320) a los 1000/2600/4800 ms.
+                            view.postDelayed(autoplay, 1000L);
+                            view.postDelayed(autoplay, 2600L);
+                            view.postDelayed(autoplay, 4800L);
+                            // Reinyección de hooks cada 1500 ms hasta 12000 ms.
+                            for (long delay = 1500L; delay <= 12000L; delay += 1500L) {
+                                view.postDelayed(() -> {
+                                    if (destroyed[0] || detected) return;
+                                    try { view.evaluateJavascript(detectionJs(), null); } catch (Exception ignored) {}
+                                }, delay);
+                            }
                         }
 
                         @Override
@@ -3136,19 +3171,69 @@ public class MainActivity extends BridgeActivity {
             return current == null || "paused".equals(current.status);
         }
 
+        /**
+         * Renovación automática del enlace: consulta de nuevo /v1/sources y
+         * devuelve un StreamInfo fresco priorizando el mismo servidor/proveedor
+         * que funcionaba y luego el resto de candidatos LAT. null = sin enlace.
+         */
+        private StreamInfo renewStreamLink(DownloadRecord record, StreamInfo expired) {
+            if (record == null || expired == null) return null;
+            String base = normalizeHttpUrl(expired.gatewayUrl);
+            if (base.isEmpty()) base = gatewayOrigin();
+            String key = expired.gatewayKey == null ? "" : expired.gatewayKey.trim();
+            if (key.isEmpty()) key = gatewayApiKey();
+            String app = normalizeHttpUrl(expired.appOrigin);
+            if (app.isEmpty()) app = "https://novapelis.com";
+            GatewaySources sources = resolveGatewaySources(String.valueOf(record.tmdbId),
+                "tv".equals(record.mediaType), record.season, record.episode, 5000, 6000, base, key, app);
+            final String expiredHost = hostOf(expired.url == null ? "" : expired.url);
+            List<GatewayCandidate> candidates = new ArrayList<>(sources.ordered);
+            // Mismo servidor primero; después LAT y streams directos antes que embeds.
+            candidates.sort((left, right) ->
+                Integer.compare(renewPriority(right, expiredHost), renewPriority(left, expiredHost)));
+            for (GatewayCandidate candidate : candidates) {
+                if (cascadeStopped(record.itemId)) return null;
+                if (candidate == null || candidate.url == null || candidate.url.isEmpty()) continue;
+                StreamInfo fresh = "embed".equals(candidate.kind)
+                    ? extractWithProbe(record.itemId, candidate.url, candidate.referer)
+                    : directInfoOf(candidate);
+                if (fresh == null || fresh.url == null || fresh.url.isEmpty()) continue;
+                ensureGatewayContext(fresh, base, key, app);
+                return fresh;
+            }
+            return null;
+        }
+
+        /** Prioridad de renovación: mismo servidor (4) > LAT (2) > directo (1). */
+        private int renewPriority(GatewayCandidate candidate, String expiredHost) {
+            if (candidate == null || candidate.url == null || candidate.url.isEmpty()) return 0;
+            int score = 0;
+            if (expiredHost != null && !expiredHost.isEmpty()
+                && expiredHost.equals(hostOf(candidate.url))) score += 4;
+            if (candidate.lat) score += 2;
+            if (!"embed".equals(candidate.kind)) score += 1;
+            return score;
+        }
+
+        /** Detalle por servidor para el resumen "Falló: Vidara (404), Vimeos (timeout)". */
+        private static void logFailure(List<String> failureLog, String label, String reason) {
+            if (failureLog == null) return;
+            String detail = label + " (" + reason + ")";
+            if (!failureLog.contains(detail)) failureLog.add(detail);
+        }
+
         /** Intenta un candidato (directo o embed) y espera su resultado completo. */
         private boolean tryCandidate(DownloadRecord record, GatewayCandidate candidate,
                                      String gatewayUrl, String gatewayKey, String appOrigin,
-                                     String[] lastFailure) {
+                                     List<String> failureLog) {
             if (candidate == null || candidate.url == null || candidate.url.isEmpty()) return false;
             String label = candidate.label == null || candidate.label.isEmpty() ? "servidor" : candidate.label;
             StreamInfo info = "embed".equals(candidate.kind)
                 ? extractWithProbe(record.itemId, candidate.url, candidate.referer)
                 : directInfoOf(candidate);
             if (info == null || info.url == null || info.url.isEmpty()) {
-                String detail = "Sin enlace válido (" + label + ")";
-                if (lastFailure != null) lastFailure[0] = detail;
-                Log.d("CinenovaVault", "Candidato sin stream utilizable (" + detail + "): " + candidate.url);
+                logFailure(failureLog, label, "sin enlace");
+                Log.d("CinenovaVault", "Candidato sin stream utilizable (" + label + "): " + candidate.url);
                 return false;
             }
             // source.json reutiliza gateway/clave/origen en retry y resume.
@@ -3158,9 +3243,8 @@ public class MainActivity extends BridgeActivity {
             if (runCandidateDownload(record, info)) return true;
             DownloadRecord current = findRecord(record.itemId);
             String reason = current == null || current.errorReason == null ? "" : current.errorReason;
-            String detail = (reason.isEmpty() ? "Sin enlace válido" : reason) + " (" + label + ")";
-            if (lastFailure != null) lastFailure[0] = detail;
-            Log.d("CinenovaVault", "Candidato falló (" + detail + "), se pasa al siguiente");
+            logFailure(failureLog, label, reason.isEmpty() ? "sin enlace válido" : reason);
+            Log.d("CinenovaVault", "Candidato falló (" + label + "), se pasa al siguiente");
             return false;
         }
 
@@ -3219,7 +3303,7 @@ public class MainActivity extends BridgeActivity {
             String filemoon = explicitFilemoon == null ? "" : explicitFilemoon.trim();
             if (filemoon.isEmpty() && sources.filemoon != null) filemoon = sources.filemoon;
             if (isFilemoonUrl(filemoon)) candidates.add(embedGatewayCandidate(filemoon));
-            String[] lastFailure = {""};
+            List<String> failures = new ArrayList<>();
             Set<String> seen = new HashSet<>();
             int tried = 0;
             for (GatewayCandidate candidate : candidates) {
@@ -3227,15 +3311,22 @@ public class MainActivity extends BridgeActivity {
                 if (!seen.add(candidate.url)) continue;
                 if (tried >= 6) break;
                 tried += 1;
-                if (tryCandidate(record, candidate, base, key, app, lastFailure)) return true;
+                if (tryCandidate(record, candidate, base, key, app, failures)) return true;
             }
             if (!cascadeStopped(itemId) && isHttpUrl(primaryUrl)
-                && tryCandidate(record, embedGatewayCandidate(primaryUrl), base, key, app, lastFailure)) return true;
+                && tryCandidate(record, embedGatewayCandidate(primaryUrl), base, key, app, failures)) return true;
             if (cascadeStopped(itemId)) return false;
             DownloadRecord current = findRecord(itemId);
             if (current == null) return false;
-            String detail = lastFailure[0].isEmpty()
-                ? "No se encontró un enlace descargable en los servidores" : lastFailure[0];
+            StringBuilder summary = new StringBuilder();
+            for (String failure : failures) {
+                if (summary.length() > 0) summary.append(", ");
+                summary.append(failure);
+            }
+            String detail = failures.isEmpty()
+                ? "No se encontró un enlace descargable en los servidores"
+                : "Falló: " + summary;
+            if (detail.length() > 300) detail = detail.substring(0, 297) + "...";
             Log.d("CinenovaVault", "Cascada agotada para " + itemId + ": " + detail);
             markError(current, detail);
             return false;
@@ -3338,14 +3429,27 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public String resumeDownload(String itemId) {
+        public String resumeDownload(String itemId, String gatewayContextJson) {
             DownloadRecord record = findRecord(itemId);
             if (record == null || (!"paused".equals(record.status) && !"error".equals(record.status))) {
                 return result(false, "invalid_state");
             }
+            // Credenciales activas que manda web/app.js prevalecen sobre source.json.
+            JSONObject context = new JSONObject();
+            try {
+                context = new JSONObject(gatewayContextJson == null ? "{}" : gatewayContextJson);
+            } catch (Exception ignored) {
+                // Contexto ausente o inválido: se conservan las de source.json.
+            }
             try {
                 StreamInfo info = StreamInfo.fromJson(new JSONObject(readText(
                     new File(new File(vaultDir, itemId), "source.json"))));
+                String contextUrl = normalizeHttpUrl(context.optString("gatewayUrl", ""));
+                if (!contextUrl.isEmpty()) info.gatewayUrl = contextUrl;
+                String contextKey = context.optString("gatewayKey", "").trim();
+                if (!contextKey.isEmpty()) info.gatewayKey = contextKey;
+                String contextApp = normalizeHttpUrl(context.optString("appOrigin", ""));
+                if (!contextApp.isEmpty()) info.appOrigin = contextApp;
                 record.status = "downloading";
                 record.errorReason = "";
                 syncRecord(record);
@@ -3366,11 +3470,18 @@ public class MainActivity extends BridgeActivity {
          * /v1/sources en vez de reintentar la misma URL bloqueada.
          */
         @JavascriptInterface
-        public String retryDownload(String itemId) {
+        public String retryDownload(String itemId, String gatewayContextJson) {
             DownloadRecord record = findRecord(itemId);
             if (record == null) return result(false, "not_found");
             if (!"error".equals(record.status) && !"paused".equals(record.status)) {
                 return result(false, "invalid_state");
+            }
+            // Credenciales activas que manda web/app.js: URL del gateway + x-api-key real.
+            JSONObject context = new JSONObject();
+            try {
+                context = new JSONObject(gatewayContextJson == null ? "{}" : gatewayContextJson);
+            } catch (Exception ignored) {
+                // Contexto ausente o inválido: se usan las de source.json/config local.
             }
             final File sourceFile = new File(new File(vaultDir, itemId), "source.json");
             String reason = record.errorReason == null ? "" : record.errorReason;
@@ -3392,16 +3503,20 @@ public class MainActivity extends BridgeActivity {
             syncRecord(record);
             emitProgress(record, "downloading", "extracting");
             final DownloadRecord pending = record;
-            // source.json conserva gateway/clave/origen aunque el enlace esté vencido.
-            final String[] storedGateway = {"", "", ""};
+            // Credenciales del contexto activo primero; source.json completa vacíos.
+            final String[] storedGateway = {
+                normalizeHttpUrl(context.optString("gatewayUrl", "")),
+                context.optString("gatewayKey", "").trim(),
+                normalizeHttpUrl(context.optString("appOrigin", ""))
+            };
             executor.execute(() -> {
                 if (cascadeStopped(itemId)) return;
                 if (sourceFile.exists()) {
                     try {
                         StreamInfo info = StreamInfo.fromJson(new JSONObject(readText(sourceFile)));
-                        storedGateway[0] = info.gatewayUrl == null ? "" : info.gatewayUrl;
-                        storedGateway[1] = info.gatewayKey == null ? "" : info.gatewayKey;
-                        storedGateway[2] = info.appOrigin == null ? "" : info.appOrigin;
+                        if (storedGateway[0].isEmpty()) storedGateway[0] = info.gatewayUrl == null ? "" : info.gatewayUrl;
+                        if (storedGateway[1].isEmpty()) storedGateway[1] = info.gatewayKey == null ? "" : info.gatewayKey;
+                        if (storedGateway[2].isEmpty()) storedGateway[2] = info.appOrigin == null ? "" : info.appOrigin;
                         if (cascadeStopped(itemId)) return;
                         if (runCandidateDownload(pending, info)) return;
                         Log.d("CinenovaVault", "Reintento con source.json falló; se resuelve de nuevo");
@@ -3591,12 +3706,20 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** HTTP 401/403/410 a mitad de descarga: el token temporal del enlace venció. */
+    private static final class LinkExpiredException extends IOException {
+        LinkExpiredException(String message) { super(message); }
+    }
+
     /** Descarga en segundo plano con reanudación por Range y cifrado al vuelo. */
     private final class DownloadTask implements Runnable {
+        /** Renovaciones automáticas del enlace (token vencido) por descarga. */
+        private static final int MAX_LINK_RENEWALS = 3;
         private final DownloadRecord record;
         private final StreamInfo info;
         private final CinenovaVault owner;
         private final CountDownLatch finished = new CountDownLatch(1);
+        private int linkRenewals = 0;
         volatile boolean cancelled;
         volatile HttpURLConnection connection;
         volatile InputStream inputStream;
@@ -3761,6 +3884,14 @@ public class MainActivity extends BridgeActivity {
                 || reason.contains("HTTP 410"));
         }
 
+        /** Estado HTTP de error: 401/403/410 marca el token vencido (renovable a mitad de bajada). */
+        private static IOException httpFailure(int code) {
+            if (code == 401 || code == 403 || code == 410) {
+                return new LinkExpiredException("HTTP " + code + " (token vencido)");
+            }
+            return new IOException("HTTP " + code);
+        }
+
         /** Combina la cookie de sesión con las que el WebView guardó para la URL. */
         private static String mergedCookies(String... parts) {
             Map<String, String> jar = new LinkedHashMap<>();
@@ -3807,7 +3938,24 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        /**
+         * MP4 con renovación del enlace: si el token temporal vence a mitad de la
+         * bajada (HTTP 401/403/410 con bytes ya descargados), se pide un enlace
+         * fresco a /v1/sources y se continúa con Range desde el mismo offset.
+         */
         private void downloadMp4(File directory) throws IOException {
+            while (!cancelled) {
+                try {
+                    downloadMp4Attempt(directory);
+                    return;
+                } catch (LinkExpiredException error) {
+                    if (cancelled) return;
+                    if (record.bytesDownloaded <= 0 || !renewLink()) throw error;
+                }
+            }
+        }
+
+        private void downloadMp4Attempt(File directory) throws IOException {
             File part = new File(directory, "media.cnv.part");
             byte[] nonce;
             long offset;
@@ -3822,7 +3970,7 @@ public class MainActivity extends BridgeActivity {
             HttpURLConnection link = openConnection(info.url, "bytes=" + offset + "-");
             connection = link;
             int code = link.getResponseCode();
-            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            if (code < 200 || code >= 300) throw httpFailure(code);
             String contentType = link.getContentType() == null ? "" : link.getContentType().toLowerCase(Locale.ROOT);
             if (contentType.contains("text/html")) {
                 // Página de error en vez de video: la cascada pasa al siguiente candidato.
@@ -3867,10 +4015,87 @@ public class MainActivity extends BridgeActivity {
             if (!part.renameTo(finalFile)) throw new IOException("No se pudo finalizar el archivo");
         }
 
+        /**
+         * HLS con reanudación real por segmento y renovación del enlace: los
+         * segmentos ya guardados no se vuelven a pedir por red, y si el token
+         * temporal vence a mitad de la bajada (HTTP 401/403/410 con bytes ya
+         * descargados) se consulta /v1/sources y se retoma desde lo guardado.
+         */
         private void downloadHls(File directory) throws IOException {
-            record.bytesDownloaded = 0;
-            record.totalBytes = 0;
-            if (info.autoSegments) { downloadAutoHls(directory); return; }
+            while (!cancelled) {
+                try {
+                    // Cada intento recontabiliza desde los segmentos guardados en disco.
+                    record.bytesDownloaded = 0;
+                    record.totalBytes = 0;
+                    if (info.autoSegments) {
+                        downloadAutoHls(directory);
+                    } else {
+                        downloadHlsAttempt(directory);
+                    }
+                    return;
+                } catch (LinkExpiredException error) {
+                    if (cancelled) return;
+                    if (record.bytesDownloaded <= 0 || !renewLink()) throw error;
+                }
+            }
+        }
+
+        /**
+         * Renueva el enlace vencido: hasta 3 veces por descarga, priorizando el
+         * mismo servidor/proveedor y luego el resto de candidatos LAT. Actualiza
+         * source.json con el enlace fresco y sigue desde los segmentos que faltan.
+         */
+        private boolean renewLink() {
+            if (linkRenewals >= MAX_LINK_RENEWALS) {
+                Log.d("CinenovaVault", "Renovaciones agotadas para " + record.itemId);
+                return false;
+            }
+            if (cascadeStoppedForTask()) return false;
+            StreamInfo fresh = owner.renewStreamLink(record, info);
+            if (fresh == null || fresh.url == null || fresh.url.isEmpty()) return false;
+            // El nuevo enlace debe servir el mismo tipo de stream que se bajaba.
+            if (fresh.streamType != null && info.streamType != null
+                && !fresh.streamType.equals(info.streamType)) {
+                Log.d("CinenovaVault", "Renovación de otro tipo (" + fresh.streamType + "); se rechaza");
+                return false;
+            }
+            linkRenewals += 1;
+            info.url = fresh.url;
+            info.referer = fresh.referer;
+            info.origin = fresh.origin;
+            info.userAgent = fresh.userAgent;
+            info.cookie = fresh.cookie;
+            info.manifestText = fresh.manifestText == null ? "" : fresh.manifestText;
+            info.segmentUrl = fresh.segmentUrl == null ? "" : fresh.segmentUrl;
+            info.autoSegments = fresh.autoSegments;
+            try {
+                writeText(new File(new File(owner.vaultDir, record.itemId), "source.json"),
+                    info.toJson().toString());
+            } catch (IOException error) {
+                Log.d("CinenovaVault", "source.json no se pudo renovar: " + error.getMessage());
+            }
+            Log.d("CinenovaVault", "Enlace renovado (" + linkRenewals + "/" + MAX_LINK_RENEWALS + ") para "
+                + record.itemId + ": " + info.url);
+            owner.syncRecord(record);
+            owner.emitProgress(record, "downloading", "downloading");
+            return true;
+        }
+
+        /** true si el usuario pausó o borró la descarga mientras se renovaba el enlace. */
+        private boolean cascadeStoppedForTask() {
+            DownloadRecord current = owner.findRecord(record.itemId);
+            return current == null || "paused".equals(current.status);
+        }
+
+        /** Peso real estimado: media por segmento × total (tarjeta: 793 MB / 1.65 GB). */
+        private void estimateTotalBytes(int completedSegments, int totalSegments) {
+            long estimatedTotal = completedSegments > 0
+                ? Math.max(record.bytesDownloaded, (record.bytesDownloaded * totalSegments) / completedSegments)
+                : record.bytesDownloaded;
+            record.totalBytes = estimatedTotal;
+        }
+
+        private void downloadHlsAttempt(File directory) throws IOException {
             boolean embedded = info.manifestText != null && !info.manifestText.isEmpty();
             String playlist = embedded ? info.manifestText : fetchText(info.url);
             String baseUrl = info.url;
@@ -3947,9 +4172,11 @@ public class MainActivity extends BridgeActivity {
                 } else if (!line.isEmpty() && !line.startsWith("#")) {
                     String name = String.format(Locale.ROOT, "seg_%05d.ts", index++);
                     File existing = new File(directory, name + ".cnv");
-                    if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH) {
+                    // Segmento ya guardado (completo: >512 B tras el nonce): no se
+                    // vuelve a pedir por red; pausar/reintentar/renovar retoma aquí.
+                    if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH + 512) {
                         record.bytesDownloaded += existing.length() - VAULT_NONCE_LENGTH;
-                        record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
+                        estimateTotalBytes(index, totalSegments);
                         localLines.add(name);
                         continue;
                     }
@@ -3957,7 +4184,7 @@ public class MainActivity extends BridgeActivity {
                     requireValidSegment(segment, line);
                     owner.cipher.writeEncrypted(existing, segment);
                     record.bytesDownloaded += segment.length;
-                    record.totalBytes = Math.max(record.totalBytes, record.bytesDownloaded);
+                    estimateTotalBytes(index, totalSegments);
                     record.progress = totalSegments > 0
                         ? (int) Math.min(99, index * 100L / totalSegments) : record.progress;
                     long now = System.currentTimeMillis();
@@ -3977,7 +4204,8 @@ public class MainActivity extends BridgeActivity {
             owner.cipher.writeEncrypted(new File(directory, "index.m3u8.cnv"),
                 localPlaylist.toString().getBytes(StandardCharsets.UTF_8));
             record.streamType = "m3u8";
-            if (record.totalBytes <= 0) record.totalBytes = record.bytesDownloaded;
+            // Terminada la descarga el peso real es lo bajado (no el estimado).
+            record.totalBytes = record.bytesDownloaded;
         }
 
         private void downloadAutoHls(File directory) throws IOException {
@@ -4005,7 +4233,7 @@ public class MainActivity extends BridgeActivity {
                 String url = prefix + formatted + suffix + query;
                 String name = String.format(Locale.ROOT, "seg_%05d.ts", index++);
                 File existing = new File(directory, name + ".cnv");
-                if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH) {
+                if (existing.exists() && existing.length() > VAULT_NONCE_LENGTH + 512) {
                     lines.add("#EXTINF:1.0,");
                     lines.add(name);
                     record.bytesDownloaded += existing.length() - VAULT_NONCE_LENGTH;
@@ -4038,7 +4266,8 @@ public class MainActivity extends BridgeActivity {
             owner.cipher.writeEncrypted(new File(directory, "index.m3u8.cnv"),
                 playlist.toString().getBytes(StandardCharsets.UTF_8));
             record.streamType = "m3u8";
-            if (record.totalBytes <= 0) record.totalBytes = record.bytesDownloaded;
+            // Terminada la secuencia el peso real es lo bajado (no el estimado).
+            record.totalBytes = record.bytesDownloaded;
         }
 
         /** Segmento válido: >512 bytes y sin página HTML; evita guardar errores como video. */
@@ -4053,19 +4282,23 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        /**
+         * Reintento por segmento: 4 intentos ante errores transitorios de red
+         * (IOException, timeout, HTTP 429/5xx) con esperas de 800/1600/3000 ms.
+         * El token vencido (401/403/410) sube de inmediato para renovar el enlace.
+         */
         private byte[] fetchBytesWithRetries(String url) throws IOException {
             IOException last = null;
             for (int attempt = 0; attempt < 4; attempt += 1) {
                 if (attempt > 0) {
-                    long wait = attempt == 1 ? 1500L : attempt == 2 ? 3000L : 5000L;
+                    long wait = attempt == 1 ? 800L : attempt == 2 ? 1600L : 3000L;
                     if (!waitRetry(wait)) throw new IOException("Descarga cancelada");
                 }
                 try {
                     return fetchBytes(url);
                 } catch (IOException error) {
                     last = error;
-                    // 401/403/410 son permanentes: no se martilla la URL bloqueada.
-                    if (isPermanentHttpFailure(error.getMessage())) throw error;
+                    if (error instanceof LinkExpiredException) throw error;
                     closeInput();
                 }
             }
@@ -4076,6 +4309,8 @@ public class MainActivity extends BridgeActivity {
             HttpURLConnection link = openConnection(url);
             connection = link;
             int code = link.getResponseCode();
+            // 401/403/410: token vencido; se renueva en vez de creer que la lista terminó.
+            if (code == 401 || code == 403 || code == 410) throw httpFailure(code);
             if (code >= 400 && code < 500) return null;
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
             InputStream stream = link.getInputStream();
@@ -4099,7 +4334,7 @@ public class MainActivity extends BridgeActivity {
             HttpURLConnection link = openConnection(url);
             connection = link;
             int code = link.getResponseCode();
-            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            if (code < 200 || code >= 300) throw httpFailure(code);
             InputStream stream = link.getInputStream();
             inputStream = stream;
             java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();

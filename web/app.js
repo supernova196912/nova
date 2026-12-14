@@ -375,6 +375,12 @@ function downloadAppOrigin(){
   return /^https?:\/\/localhost(:\d+)?$/i.test(origin) || /^capacitor:\/\//i.test(origin)
     ? "https://novapelis.com" : origin;
 }
+/** Cabeceras reales del Gateway: la x-api-key que viaja en cada consulta /v1/sources. */
+function getVideoGatewayHeaders(){ return { accept: "application/json", "x-api-key": String(GATEWAY_API_KEY || "") }; }
+/** Credenciales activas que viajan a la bóveda con iniciar/reintentar/reanudar. */
+function downloadGatewayContext(){
+  return { gatewayUrl: activeGatewayBaseUrl(), gatewayKey: getVideoGatewayHeaders()["x-api-key"], appOrigin: downloadAppOrigin() };
+}
 async function startOfflineDownload(meta){
   if (!canUseOfflineDownloads()) return;
   if (releaseGateBusy) return toast("Hay una operación en curso.");
@@ -397,7 +403,7 @@ async function startOfflineDownload(meta){
     const payload = {
       itemId: meta.itemId || "", tmdbId, mediaType, season, episode,
       title: String(meta.title || ""), posterPath: String(meta.posterPath || ""),
-      gatewayUrl: activeGatewayBaseUrl(), gatewayKey: GATEWAY_API_KEY, appOrigin: downloadAppOrigin()
+      ...downloadGatewayContext()
     };
     const result = vaultResult(vaultCall("startDownload", JSON.stringify(payload), downloadUrl));
     if (!result.ok){
@@ -536,8 +542,9 @@ async function renewExpiredItem(item){
 async function retryDownload(item){
   if (!canUseOfflineDownloads()) return;
   // Java decide si conviene reanudar (source.json vigente) o pedir un enlace
-  // fresco a /v1/sources: con HTTP 403/410 borra la fuente bloqueada.
-  const retried = vaultResult(vaultCall("retryDownload", item.itemId));
+  // fresco a /v1/sources: con HTTP 403/410 borra la fuente bloqueada. Las
+  // credenciales activas del gateway (URL + x-api-key real) viajan con el reintento.
+  const retried = vaultResult(vaultCall("retryDownload", item.itemId, JSON.stringify(downloadGatewayContext())));
   if (retried.ok){ toast("Reintentando descarga"); refreshDownloads(); return; }
   toast(downloadErrorText(retried.reason) || "No se pudo reintentar la descarga");
   refreshDownloads();
@@ -698,7 +705,7 @@ function handleVaultAction(button){
     vaultCall("deleteExpiredDownloads"); toast("Vencidas eliminadas"); refreshDownloads(); return;
   }
   if (action === "pause"){ vaultCall("pauseDownload", itemId); toast("Descarga pausada"); refreshDownloads(); return; }
-  if (action === "resume"){ vaultCall("resumeDownload", itemId); toast("Descarga reanudada"); refreshDownloads(); return; }
+  if (action === "resume"){ vaultCall("resumeDownload", itemId, JSON.stringify(downloadGatewayContext())); toast("Descarga reanudada"); refreshDownloads(); return; }
   if (action === "watch"){ playOfflineDownload(item); return; }
   if (action === "renew"){ renewExpiredItem(item); return; }
   if (action === "retry"){ retryDownload(item); }
@@ -1785,7 +1792,7 @@ async function fetchGatewaySources(type, id, season, episode){
   const timer = controller ? setTimeout(() => { try { controller.abort(); } catch(e){} }, 7000) : 0;
   try{
     const res = await fetch(url, {
-      headers: { accept: "application/json", "x-api-key": GATEWAY_API_KEY },
+      headers: getVideoGatewayHeaders(),
       signal: controller ? controller.signal : undefined
     });
     if (!res.ok) return [];

@@ -101,11 +101,11 @@ public class MainActivity extends BridgeActivity {
         "profitableratecpm.com", "hilltopads.net", "realsrv.com", "clickadu.com",
         "galaksion.com", "trafficjunky.net"
     ));
-    /** Nunca se bloquean: Turnstile y hosts de reproductores de video. */
+    /** Nunca se bloquean: Turnstile y hosts de reproductores de video (incluido Dood/d000d). */
     private static final String[] PROTECTED_HOST_MARKERS = {
         "challenges.cloudflare.com", "xmovie", "streamwish", "vidhide", "filemoon",
         "bysedikamoum.com", "vimeos", "vidara", "fastream", "videoapp",
-        "hlswish", "unlimplay", "vg.novapelis.com"
+        "hlswish", "unlimplay", "dood", "d000d", "vg.novapelis.com"
     };
     /** Filemoon firma sus segmentos con la IP del cliente: se extrae en el WebView del teléfono. */
     private static final String[] FILEMOON_HOST_MARKERS = {

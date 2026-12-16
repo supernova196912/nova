@@ -203,6 +203,8 @@ function gatewayEmbedSrc(type, id, season, episode, backdropPath){
   if (preferredSource) u.searchParams.set("candidateId", preferredSource);
   if (isTvMode) u.searchParams.set("cn_tv", "1");
   else if (isNativeApp()) u.searchParams.set("cn_app", "1");
+  // Idioma preferido en Web, celular y TV (es-MX → LAT primero en /v1/sources).
+  u.searchParams.set("lang", CONFIG.LANG);
   return u.href;
 }
 async function applyGatewayConfig(data = {}){
@@ -2958,8 +2960,10 @@ function startDetailPlayback(id, type, season = 1, episode = 1, metadata = {}, o
   if (!gatewaySrc) return toast("No se pudo preparar el reproductor del gateway.");
   const playerURL = new URL(gatewaySrc, location.href);
   const gatewayOverlay = isNativeApp() || isTvMode;
+  // Paridad Web/celular/TV: title siempre viaja al gateway (barra superior y
+  // telemetría del reproductor); cn_tv/cn_app marcan el modo en overlay.
+  playerURL.searchParams.set("title", displayTitle);
   if (gatewayOverlay){
-    playerURL.searchParams.set("title", displayTitle);
     playerURL.searchParams.set(isTvMode ? "cn_tv" : "cn_app", "1");
   }
   document.body.classList.toggle("gateway-player-active", gatewayOverlay);
@@ -3474,8 +3478,10 @@ window.addEventListener("message", event => {
   }
   else if (type === "cinenova-player-ended") showNextEpisodeOnEnded();
   else if (type === "cinenova-next-episode"){
+    // El gateway envía {tmdbId, season, episode} (T actual · E+1): se resuelve
+    // E+1 o T+1 · E1 y se carga dentro del mismo reproductor, sin salir a la ficha.
     const frame = $(".player-frame.player-fullscreen iframe") || $(".player-frame iframe");
-    if (frame && event.source === frame.contentWindow) playFollowingEpisode();
+    if (frame && event.source === frame.contentWindow) playFollowingEpisode(event.data);
   }
   else if (type === "cinenova-sources") updatePlayerSources(event.data?.candidates, event.data?.currentId);
   else if (type === "cinenova-source-selected") markPlayerSource(event.data?.candidateId);
@@ -3502,14 +3508,39 @@ function showNextEpisodeOnEnded(){
   button.hidden = false;
   showPlayerHud();
 }
-async function playFollowingEpisode(){
-  const next=currentPlayerContext?.next, series=currentDetailContext;
-  const numericId = String(series?.id || "").match(/^\d+/)?.[0] || "";
+async function playFollowingEpisode(hint = null){
+  const series=currentDetailContext;
+  const numericId = String(series?.id || hint?.tmdbId || "").match(/^\d+/)?.[0] || "";
+  let next=currentPlayerContext?.next || null;
+  if(!next && hint && Number(hint.season) > 0 && Number(hint.episode) > 0){
+    // Sin contexto propio (p. ej. arranque directo del reproductor): el gateway
+    // aporta T actual · E+1; si la temporada terminó, salta a T+1 · E1.
+    next = await resolveNextEpisodeTarget(numericId, Number(hint.season), Number(hint.episode));
+  }
   if(!next || !series || series.type!=="tv" || !numericId) return toast("No hay otro capítulo disponible.");
   let metadata={name:`Episodio ${next.episode}`,runtime:series.runTime};
   try{ const season=await api(`/tv/${numericId}/season/${next.season}`), match=season.episodes?.find(item=>Number(item.episode_number)===Number(next.episode)); if(match) metadata={name:match.name||metadata.name,runtime:Number(match.runtime)||metadata.runtime}; }catch(e){}
   if($("#playSeason")){ $("#playSeason").value=String(next.season); loadSeason(numericId,next.season); }
   startDetailPlayback(numericId,"tv",next.season,next.episode,metadata);
+}
+
+/** E+1 dentro de la temporada indicada o, si ya no existe, T+1 · E1 (TMDB). */
+async function resolveNextEpisodeTarget(seriesId, season, episode){
+  if(!seriesId) return null;
+  try{
+    const current=await api(`/tv/${seriesId}/season/${season}`);
+    const numbers=(current.episodes || []).map(item=>Number(item.episode_number)||0).filter(Boolean);
+    if(numbers.includes(episode)) return {season, episode};
+    const maxEpisode=numbers.length ? Math.max(...numbers) : 0;
+    if(episode<=maxEpisode) return null;
+    const detail=await api(`/tv/${seriesId}`);
+    const nextSeason=(detail.seasons || []).map(item=>Number(item.season_number)||0)
+      .filter(n=>n>season).sort((a,b)=>a-b)[0];
+    if(!nextSeason) return null;
+    const seasonData=await api(`/tv/${seriesId}/season/${nextSeason}`);
+    const first=(seasonData.episodes || []).map(item=>Number(item.episode_number)||0).filter(Boolean).sort((a,b)=>a-b)[0];
+    return first ? {season:nextSeason, episode:first} : null;
+  }catch(e){ return null; }
 }
 
 function playEpisodeCardDirect(card, event){

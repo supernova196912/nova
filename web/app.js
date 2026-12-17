@@ -1140,6 +1140,15 @@ document.addEventListener("focusin", e => {
   if (!isTvMode) return;
   const card = e.target.closest?.("#app .card");
   if (card) tvUpdateFocusInfo(card);
+  // Precarga de fuentes al enfocar un capítulo en la ficha TV: al pulsar OK
+  // el reproductor abre con la lista ya resuelta.
+  const episodeCard = e.target.closest?.(".episode-card");
+  const detailCtx = currentDetailContext;
+  if (episodeCard && detailCtx?.type === "tv" && detailCtx.id){
+    const season = Number(episodeCard.dataset.season) || 1;
+    const episode = Number(episodeCard.dataset.episode) || 1;
+    if (season > 0 && episode > 0) prefetchGatewaySources("tv", detailCtx.id, season, episode);
+  }
 });
 document.addEventListener("click", e => {
   if (!isTvMode) return;
@@ -1928,43 +1937,79 @@ function gatewaySourcesUrl(type, id, season, episode){
 }
 /** Últimos candidatos crudos de /v1/sources por título: los reutiliza la descarga. */
 const GATEWAY_SOURCES_CACHE = new Map();
+const GATEWAY_SOURCES_CACHE_AT = new Map();
+const GATEWAY_SOURCES_INFLIGHT = new Map();
+const GATEWAY_SOURCES_FRESH_MS = 10 * 60 * 1000;
 function gatewaySourcesCacheKey(type, id, season, episode){
   const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
   if (!numericId) return "";
   return `${type}:${numericId}:${Number(season) || 1}:${Number(episode) || 1}`;
 }
-function cachedGatewaySources(type, id, season, episode){
+function cachedGatewaySources(type, id, season, episode, maxAgeMs){
   const key = gatewaySourcesCacheKey(type, id, season, episode);
   const cached = key ? GATEWAY_SOURCES_CACHE.get(key) : null;
-  return Array.isArray(cached) && cached.length ? cached : null;
+  if (!Array.isArray(cached) || !cached.length) return null;
+  if (maxAgeMs != null){
+    const at = Number(GATEWAY_SOURCES_CACHE_AT.get(key)) || 0;
+    if (!at || Date.now() - at > maxAgeMs) return null;
+  }
+  return cached;
 }
-async function fetchGatewaySources(type, id, season, episode){
+function playableGatewayCandidates(list){
+  return (Array.isArray(list) ? list : []).filter(item => item && (item.directUrl || item.url));
+}
+function prefetchGatewaySources(type, id, season, episode){
+  if (!isTvMode && !isNativeApp()) return;
+  if (cachedGatewaySources(type, id, season, episode, GATEWAY_SOURCES_FRESH_MS)) return;
+  fetchGatewaySources(type, id, season, episode).catch(() => {});
+}
+function fetchGatewaySources(type, id, season, episode){
   const url = gatewaySourcesUrl(type, id, season, episode);
-  if (!url) return [];
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  // Un título nuevo puede tardar ~20-25 s en el primer scrape del VPS; 7 s
-  // abortaba antes de que llegara el listado y TV mostraba "sin servidores".
-  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch(e){} }, 30000) : 0;
-  try{
-    const res = await fetch(url, {
-      headers: getVideoGatewayHeaders(),
-      signal: controller ? controller.signal : undefined
-    });
-    const data = res.ok ? await res.json().catch(() => null) : null;
-    const list = Array.isArray(data?.candidates) ? data.candidates : Array.isArray(data?.sources) ? data.sources : [];
-    // Se guardan sin filtrar: la bóveda móvil recibe exactamente los mismos
-    // candidatos que usa el reproductor (consulta fresca de respaldo en Java).
-    const cacheKey = gatewaySourcesCacheKey(type, id, season, episode);
-    if (cacheKey && list.length) GATEWAY_SOURCES_CACHE.set(cacheKey, list);
-    // Sin filtrar ni descartar: el reproductor prueba cada candidato tal cual lo
-    // devuelve el gateway (mismo orden y prioridad que la Web); solo se caen los
-    // que no traen ninguna URL jugable.
-    const playable = list.filter(item => item && (item.directUrl || item.url));
-    if (playable.length) return playable;
-    return cacheKey ? (cachedGatewaySources(type, id, season, episode) || []) : [];
-  }catch(e){
-    return cachedGatewaySources(type, id, season, episode) || [];
-  }finally{ clearTimeout(timer); }
+  if (!url) return Promise.resolve([]);
+  const cacheKey = gatewaySourcesCacheKey(type, id, season, episode);
+  // Prefetch de la ficha TV o repetición reciente: respuesta inmediata.
+  const fresh = cachedGatewaySources(type, id, season, episode, GATEWAY_SOURCES_FRESH_MS);
+  if (fresh) return Promise.resolve(playableGatewayCandidates(fresh));
+  if (cacheKey && GATEWAY_SOURCES_INFLIGHT.has(cacheKey)) return GATEWAY_SOURCES_INFLIGHT.get(cacheKey);
+  const task = (async () => {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    // Un título nuevo puede tardar ~25-30 s en el primer scrape del VPS; el
+    // puente Worker espera hasta 35 s, así que el cliente espera 40 s.
+    const timer = controller ? setTimeout(() => { try { controller.abort(); } catch(e){} }, 40000) : 0;
+    const requestOnce = async attempt => {
+      const target = attempt > 0 ? url + (url.includes("?") ? "&" : "?") + `_r=${Date.now()}` : url;
+      const started = Date.now();
+      const res = await fetch(target, {
+        headers: getVideoGatewayHeaders(),
+        signal: controller ? controller.signal : undefined
+      });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      const list = Array.isArray(data?.candidates) ? data.candidates : Array.isArray(data?.sources) ? data.sources : [];
+      return { list, playable: playableGatewayCandidates(list), elapsed: Date.now() - started };
+    };
+    try{
+      let result = await requestOnce(0);
+      // Respuesta vacía rápida (caída transitoria del puente): un reintento.
+      if (!result.playable.length && result.elapsed < 8000){
+        await new Promise(resolve => setTimeout(resolve, 700));
+        result = await requestOnce(1);
+      }
+      if (cacheKey && result.list.length){
+        GATEWAY_SOURCES_CACHE.set(cacheKey, result.list);
+        GATEWAY_SOURCES_CACHE_AT.set(cacheKey, Date.now());
+      }
+      if (result.playable.length) return result.playable;
+      return playableGatewayCandidates(cachedGatewaySources(type, id, season, episode) || []);
+    }catch(e){
+      return playableGatewayCandidates(cachedGatewaySources(type, id, season, episode) || []);
+    }finally{ clearTimeout(timer); }
+  })();
+  if (cacheKey){
+    const tracked = task.finally(() => { GATEWAY_SOURCES_INFLIGHT.delete(cacheKey); });
+    GATEWAY_SOURCES_INFLIGHT.set(cacheKey, tracked);
+    return tracked;
+  }
+  return task;
 }
 /** Prioriza candidatos LAT manteniendo el orden original del gateway. */
 function sortCandidatesByLanguage(list){

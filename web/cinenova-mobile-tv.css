@@ -1039,6 +1039,8 @@ body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerEdgeTop { pointer-ev
   width: 99.9% !important;
   height: 99.9% !important;
 }
+/* Reset de superficie durante un seek, siempre oculto bajo el póster. */
+#tvPlayerVideo.tv-video-surface-reset { display: none !important; }
 #tvPlayerOverlay.tv-player-backdrop #tvPlayerVideo { background: transparent !important; }
 /* Embed (Vimeos/VidHide/StreamWish/Filemoon/2embed) a pantalla completa, igual
    que la Web: iframe propio sobre el <video>, sin WebView oculto 1×1. */

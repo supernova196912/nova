@@ -1865,9 +1865,11 @@ function gatewaySourcesUrl(type, id, season, episode){
   const base = activeGatewayBaseUrl();
   const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
   if (!base || !numericId) return "";
+  const platform = isTvMode ? "cn_tv=1" : (isNativeApp() ? "cn_app=1" : "");
+  const query = `lang=es-MX${platform ? `&${platform}` : ""}`;
   return type === "tv"
-    ? `${base}/v1/sources/tv/${numericId}/${Number(season) || 1}/${Number(episode) || 1}`
-    : `${base}/v1/sources/movie/${numericId}`;
+    ? `${base}/v1/sources/tv/${numericId}/${Number(season) || 1}/${Number(episode) || 1}?${query}`
+    : `${base}/v1/sources/movie/${numericId}?${query}`;
 }
 /** Últimos candidatos crudos de /v1/sources por título: los reutiliza la descarga. */
 const GATEWAY_SOURCES_CACHE = new Map();
@@ -1885,14 +1887,15 @@ async function fetchGatewaySources(type, id, season, episode){
   const url = gatewaySourcesUrl(type, id, season, episode);
   if (!url) return [];
   const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch(e){} }, 7000) : 0;
+  // Un título nuevo puede tardar ~20-25 s en el primer scrape del VPS; 7 s
+  // abortaba antes de que llegara el listado y TV mostraba "sin servidores".
+  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch(e){} }, 30000) : 0;
   try{
     const res = await fetch(url, {
       headers: getVideoGatewayHeaders(),
       signal: controller ? controller.signal : undefined
     });
-    if (!res.ok) return [];
-    const data = await res.json();
+    const data = res.ok ? await res.json().catch(() => null) : null;
     const list = Array.isArray(data?.candidates) ? data.candidates : Array.isArray(data?.sources) ? data.sources : [];
     // Se guardan sin filtrar: la bóveda móvil recibe exactamente los mismos
     // candidatos que usa el reproductor (consulta fresca de respaldo en Java).
@@ -1901,9 +1904,12 @@ async function fetchGatewaySources(type, id, season, episode){
     // Sin filtrar ni descartar: el reproductor prueba cada candidato tal cual lo
     // devuelve el gateway (mismo orden y prioridad que la Web); solo se caen los
     // que no traen ninguna URL jugable.
-    return list.filter(item => item && (item.directUrl || item.url));
-  }catch(e){ return []; }
-  finally{ clearTimeout(timer); }
+    const playable = list.filter(item => item && (item.directUrl || item.url));
+    if (playable.length) return playable;
+    return cacheKey ? (cachedGatewaySources(type, id, season, episode) || []) : [];
+  }catch(e){
+    return cachedGatewaySources(type, id, season, episode) || [];
+  }finally{ clearTimeout(timer); }
 }
 /** Prioriza candidatos LAT manteniendo el orden original del gateway. */
 function sortCandidatesByLanguage(list){
@@ -2051,12 +2057,18 @@ function tvHideSpinner(){
   const state = tvPlayer;
   if (state) state.spinner.classList.add("hidden");
 }
+/** Imagen de fondo mientras carga o cambia de servidor. */
+function tvShowBackdrop(){
+  const state = tvPlayer;
+  if (!state || !state.backdropUrl) return;
+  state.overlay.classList.add("tv-player-backdrop");
+  state.overlay.style.setProperty("--tv-player-backdrop", `url('${state.backdropUrl}')`);
+}
 /** Reproducción real confirmada: retira la imagen de fondo del overlay. */
 function tvDismissBackdrop(){
   const state = tvPlayer;
   if (!state) return;
   state.overlay.classList.remove("tv-player-backdrop");
-  try { state.overlay.style.removeProperty("--tv-player-backdrop"); } catch(e){}
 }
 
 function tvFmtTime(value){
@@ -2418,6 +2430,7 @@ function tvStartVideo(url, kind, opts = {}){
   tvRemoveEmbedFrame(state);
   state.direct = opts.direct || null;
   state.proxied = Boolean(opts.proxied);
+  tvShowBackdrop();
   tvDestroyHlsOf(state);
   tvCancelPendingSeek(state);
   clearTimeout(state.seekSpinnerTimer);
@@ -2581,6 +2594,7 @@ function tvStartEmbedExtraction(candidate, embedUrl){
   if (!state) return;
   const requestId = "tv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   state.pendingId = requestId;
+  tvShowBackdrop();
   tvSetSpinner("Cargando película…");
   try {
     if (typeof window.CinenovaVault?.extractEmbedStream !== "function") throw new Error("extractor nativo no disponible");
@@ -2626,7 +2640,11 @@ function wireTvPlayerUi(parts){
     if (!tvPlayer || tvPlayer.video !== video) return;
     syncTvVideoViewport(video);
   });
-  video.addEventListener("timeupdate", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
+  video.addEventListener("timeupdate", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    tvUpdateTime();
+    if (!video.paused && video.currentTime > 0.05) tvDismissBackdrop();
+  });
   video.addEventListener("durationchange", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
   // Spinner de salto largo: solo si el video queda seeking/waiting > 350 ms.
   const armSeekSpinner = () => {
@@ -2646,21 +2664,18 @@ function wireTvPlayerUi(parts){
     state.seekSpinnerTimer = 0;
     if (!state.error) tvHideSpinner();
   };
-  // La imagen de fondo de carga se retira con los primeros datos/frames listos:
-  // loadeddata/canplay (y playing más abajo) la ocultan de inmediato para que
-  // nunca tape el <video> ni capture interacción.
-  const dismissBackdrop = () => { if (tvPlayer && tvPlayer.video === video) tvDismissBackdrop(); };
+  // La imagen de fondo se mantiene hasta que el video realmente avanza
+  // (timeupdate con currentTime > 0): así nunca queda pantalla negra al cargar.
   video.addEventListener("seeking", armSeekSpinner);
   video.addEventListener("waiting", armSeekSpinner);
   video.addEventListener("seeked", dismissSeekSpinner);
-  video.addEventListener("loadeddata", dismissBackdrop);
-  video.addEventListener("canplay", () => { dismissSeekSpinner(); dismissBackdrop(); });
+  video.addEventListener("canplay", () => { dismissSeekSpinner(); });
   video.addEventListener("playing", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
     syncTvVideoViewport(video);
     dismissSeekSpinner();
-    dismissBackdrop();
     tvUpdateTime();
+    if (video.currentTime > 0.05) tvDismissBackdrop();
     tvShowBottomBar(3000);
   });
   video.addEventListener("pause", () => {
@@ -2722,12 +2737,15 @@ async function openTvPlayerOverlay(opts){
   const touchMode = !isTvMode;
   if (touchMode) parts.overlay.classList.add("tv-player-touch");
   // Imagen de la película de fondo mientras el reproductor nativo carga el
-  // stream; se retira únicamente con reproducción real (evento playing).
-  const overlayBackdropUrl = img(String(opts.backdropPath || ""), "w780");
-  if (overlayBackdropUrl){
-    parts.overlay.classList.add("tv-player-backdrop");
-    parts.overlay.style.setProperty("--tv-player-backdrop", `url('${overlayBackdropUrl.replace(/["'\\\s]/g, "")}')`);
-  }
+  // stream (o si queda en negro); se retira cuando el video realmente avanza.
+  const backdropPath = String(
+    opts.backdropPath
+    || currentDetailContext?.backdropPath
+    || currentDetailContext?.posterPath
+    || currentPlayerContext?.posterPath
+    || ""
+  );
+  const overlayBackdropUrl = backdropPath ? img(backdropPath, "w780").replace(/["'\\\s]/g, "") : "";
   // Montado directo en <html>: ningún transform/zoom/filter/overflow del body o #app
   // en modo TV puede desplazar el origen de position:fixed del overlay.
   (document.documentElement || document.body).append(parts.overlay);
@@ -2774,8 +2792,10 @@ async function openTvPlayerOverlay(opts){
     embedFrame: null,
     embedTimer: 0,
     direct: null,
-    proxied: false
+    proxied: false,
+    backdropUrl: overlayBackdropUrl
   };
+  tvShowBackdrop();
   wireTvPlayerUi(parts);
   tvUpdateSwitchLabels();
   tvSetSpinner("Cargando película…");

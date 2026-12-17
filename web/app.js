@@ -61,12 +61,13 @@ configurePlayerHlsBuffer();
 const app = $("#app");
 const KIDS_MODE_KEY = "cinenova-kids-mode";
 const KIDS_PIN_KEY = "cinenova-parent-pin";
-const KIDS_MOVIE_GENRES = "16,10751";
-// Series: exclusivamente género Kids (10762), nunca Animación general.
-const KIDS_TV_GENRES = "10762";
-// Terror, Suspenso, Crimen, Romance y Bélica jamás en contenido infantil.
+// Contenido familiar: se excluyen géneros de adultos y animación para adultos.
 const KIDS_EXCLUDED_GENRES = "27,53,80,10749,10752";
-const KIDS_TV_EXCLUDED_GENRES = "27,53,80,10749,10752,10763,10764,10767";
+const KIDS_TV_EXCLUDED_GENRES = "27,53,80,10749,10752,10763,10764,10766,10767,10768";
+const KIDS_MOVIE_EXCLUDED_IDS = [27,53,80,10749,10752];
+const KIDS_TV_EXCLUDED_IDS = [27,53,80,10749,10752,10763,10764,10766,10767,10768];
+const KIDS_MOVIE_CERT_MAX = "PG-13";
+const KIDS_TV_CERT_MAX = "TV-14";
 let kidsModeEnabled = store.get(KIDS_MODE_KEY, false) === true;
 let currentDetailContext = null;
 let currentEpisodeCount = 1;
@@ -157,14 +158,32 @@ function kidsApiParams(path, params){
   const listPath = /\/discover\/|\/trending\/|\/search\/|\/movie\/(popular|top_rated|now_playing|upcoming)|\/tv\/(popular|top_rated|on_the_air|airing_today)/.test(path);
   if (listPath){
     const tvList = /^\/(tv|discover\/tv|trending\/tv|search\/tv)(\/|$)/.test(path);
-    out.with_genres = tvList ? KIDS_TV_GENRES : KIDS_MOVIE_GENRES;
     out.without_genres = tvList ? KIDS_TV_EXCLUDED_GENRES : KIDS_EXCLUDED_GENRES;
-    // Películas: certificación US máxima PG.
-    if (!tvList){ out.certification_country = "US"; out["certification.lte"] = "PG"; }
+    out.certification_country = "US";
+    out["certification.lte"] = tvList ? KIDS_TV_CERT_MAX : KIDS_MOVIE_CERT_MAX;
   }
   return out;
 }
+function kidsDiscoverRequest(path, params){
+  if (!kidsModeEnabled) return {path, params};
+  if (/^\/search\//.test(path) || /^\/discover\//.test(path) || /^\/movie\/\d+/.test(path) || /^\/tv\/\d+/.test(path)) return {path, params};
+  const day = 86400000, iso = d => new Date(Date.now() + d * day).toISOString().slice(0,10);
+  if (path === "/movie/popular") return {path:"/discover/movie", params:{...params, sort_by:"popularity.desc"}};
+  if (path === "/movie/top_rated") return {path:"/discover/movie", params:{...params, sort_by:"vote_average.desc", "vote_count.gte":200}};
+  if (path === "/movie/now_playing") return {path:"/discover/movie", params:{...params, sort_by:"popularity.desc", "primary_release_date.gte":iso(-45), "primary_release_date.lte":iso(0)}};
+  if (path === "/movie/upcoming") return {path:"/discover/movie", params:{...params, sort_by:"popularity.desc", "primary_release_date.gte":iso(0), "primary_release_date.lte":iso(90)}};
+  if (/^\/tv\/(popular|top_rated|on_the_air|airing_today)$/.test(path)){
+    const top = path.endsWith("top_rated");
+    return {path:"/discover/tv", params:{...params, sort_by:top ? "vote_average.desc" : "popularity.desc", ...(top ? {"vote_count.gte":100} : {})}};
+  }
+  if (/^\/trending\//.test(path)){
+    const tv = /^\/trending\/tv\//.test(path);
+    return {path:tv ? "/discover/tv" : "/discover/movie", params:{...params, sort_by:"popularity.desc"}};
+  }
+  return {path, params};
+}
 function api(path, params = {}){
+  if (kidsModeEnabled){ const req = kidsDiscoverRequest(path, params); path = req.path; params = req.params; }
   const u = new URL(API_BASE_URL.replace(/\/$/, "") + "/api/tmdb" + path);
   u.searchParams.set("language", CONFIG.LANG);
   for (const [k, v] of Object.entries(kidsApiParams(path, params))) if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, v);
@@ -841,10 +860,10 @@ const LISTS = {
   "doramas-japoneses": {t:"Doramas japoneses", type:"tv", path:"/discover/tv", p:() => ({with_original_language:"ja", without_genres:16, sort_by:"popularity.desc"}), tabs:["doramas","peliculas-coreanas","doramas-chinos","doramas-japoneses"]},
   "argentinas":        {t:"Cine argentino", type:"movie", path:"/discover/movie", p:() => ({with_origin_country:"AR", sort_by:"popularity.desc"})},
   "latinas":           {t:"Series latinoamericanas", type:"tv", path:"/discover/tv", p:() => ({with_origin_country:"AR|MX|CO|CL|BR", sort_by:"popularity.desc"})},
-  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751|16", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16|10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"16", without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
   "telenovelas":       {t:"Telenovelas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10766, sort_by:"popularity.desc"})},
   "guerra-politica":   {t:"Guerra y política", type:"tv", path:"/discover/tv", p:() => ({with_genres:10768, sort_by:"popularity.desc"})},
   "documentales-series":{t:"Series documentales", type:"tv", path:"/discover/tv", p:() => ({with_genres:99, sort_by:"popularity.desc"})},
@@ -853,13 +872,13 @@ const GENRE_ROWS = [[28,"Acción"],[35,"Comedia"],[27,"Terror"],[10749,"Romance"
 GENRE_ROWS.forEach(([g, n]) => LISTS["genero-" + g] = {t:n, type:"movie", path:"/discover/movie", p:() => ({with_genres:g, sort_by:"popularity.desc", "vote_count.gte":50})});
 
 const KIDS_ROWS = [
-  {id:"kids-animadas", title:"Animadas", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
-  {id:"kids-familia", title:"Familia", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
-  {id:"kids-series", title:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"})},
-  {id:"kids-aventuras", title:"Aventuras", type:"movie", path:"/discover/movie", p:() => ({with_genres:"12,10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
-  {id:"kids-comedias", title:"Comedias", type:"movie", path:"/discover/movie", p:() => ({with_genres:"35,10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
-  {id:"kids-disney", title:"Disney/Pixar", type:"movie", path:"/discover/movie", p:() => ({with_companies:"2|3", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
-  {id:"kids-superheroes", title:"Superhéroes/acción", type:"movie", path:"/discover/movie", p:() => ({with_genres:"28", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})}
+  {id:"kids-animadas", title:"Animadas", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-familia", title:"Familia", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-series", title:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-aventuras", title:"Aventuras", type:"movie", path:"/discover/movie", p:() => ({with_genres:"12|10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-comedias", title:"Comedias", type:"movie", path:"/discover/movie", p:() => ({with_genres:"35|10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-disney", title:"Disney/Pixar", type:"movie", path:"/discover/movie", p:() => ({with_companies:"2|3", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-superheroes", title:"Superhéroes/acción", type:"movie", path:"/discover/movie", p:() => ({with_genres:"28", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})}
 ];
 
 const HOME_ROWS = [
@@ -895,14 +914,19 @@ function rowsHTML(rows){
     id:row.id, title:row.title, href:row.href, ranking:Boolean(row.ranking), extended:Boolean(row.extended), count:row.ranking ? 10 : 8
   }) : `<section class="row" data-row="${row.id}"><div class="rhead"><h2>${esc(row.title)}</h2><a href="${row.href}">Ver todo ›</a></div><div class="rwrap"><div class="scroller">${skel(8)}</div></div></section>`).join("");
 }
+function isChildGenres(media, genres){
+  const excluded = media === "tv" ? KIDS_TV_EXCLUDED_IDS : KIDS_MOVIE_EXCLUDED_IDS;
+  if (genres.some(id => excluded.includes(id))) return false;
+  // Dibujitos para adultos: animación sin Familia/Infantil ni acción/aventura.
+  if (genres.includes(16) && !genres.some(id => [10751,10762,28,12,10759].includes(id))) return false;
+  return true;
+}
 function isChildCatalogItem(item, type = item.media_type){
   if (!item || type === "person" || item.adult === true) return false;
   const media = type === "tv" || type === "movie" ? type : item.media_type;
   if (media !== "tv" && media !== "movie") return false;
   const genres = item.genre_ids || (item.genres || []).map(g => g.id) || [];
-  // Series: exclusivamente Kids (10762); películas: Familia/Animación infantil.
-  const allowed = media === "tv" ? [10762] : [16, 10751];
-  return genres.some(id => allowed.includes(id)) && !genres.some(id => [27, 53, 80, 10749, 10752].includes(id));
+  return isChildGenres(media, genres);
 }
 function rowEpisode(item){
   const episode = item?.last_episode_to_air;
@@ -1236,7 +1260,7 @@ async function home(){
   app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(rows);
   observeRows(app);
   try{
-    const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {with_genres:"16,10751", without_genres:"27,53,80,10749,10752", certification_country:"US", "certification.lte":"PG", include_adult:false, sort_by:"popularity.desc"} : {});
+    const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {sort_by:"popularity.desc"} : {});
     if (t !== routeToken) return;
     renderHero(d.results.filter(x => x.backdrop_path && x.media_type !== "person" && isReleased(x) && (!kidsModeEnabled || isChildCatalogItem(x, x.media_type || "movie"))).slice(0, 5));
   }catch(e){
@@ -1414,7 +1438,7 @@ function kidsCatalogPage(){
   const rowsHTML = KIDS_ROWS.map(row => `<section class="row media-row kids-block kids-row" data-kids-row="${row.id}"><div class="rhead"><h2>${esc(row.title)}</h2></div><div class="rwrap"><div class="scroller">${skel(8)}</div></div></section>`).join("");
   app.innerHTML = `<div class="page catalog-page">
     ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Infantil"}], {static:isTvMode}) : ""}
-    <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Solo contenido para niños chicos: películas con clasificación PG o inferior y series del género infantil verificado.</p></div></div>
+    <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Contenido familiar: sin terror, crimen, romance ni animación para adultos.</p></div></div>
     ${tabs}
     ${rowsHTML}
     <section class="block kids-block"><div class="rhead"><h2>Películas</h2><span id="kidsMovieCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsMoviesGrid"></div></section>
@@ -1430,7 +1454,7 @@ function kidsCatalogPage(){
       const raw = d.results || [];
       if (!raw.length){ sec.remove(); return; }
       const sc = $(".scroller", sec);
-      const items = raw.filter(x => x.poster_path && x.adult !== true && isReleased(x)).slice(0, 12);
+      const items = raw.filter(x => x.poster_path && x.adult !== true && isReleased(x) && isChildCatalogItem(x, row.type)).slice(0, 12);
       if (!items.length){ sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>'; return; }
       sc.innerHTML = items.map(it => card(it, row.type)).join("");
       UI.updateRowArrows?.(sec);
@@ -1438,17 +1462,18 @@ function kidsCatalogPage(){
       if (token === routeToken && sec.isConnected){ const sc = $(".scroller", sec); if (sc) sc.innerHTML = '<div class="err">No se pudo cargar esta sección.</div>'; }
     }
   });
-  // Doble blindaje: filtros del servidor (PG/Kids) + descarte local de adultos
-  // y de géneros no infantiles (Terror, Suspense, Crimen, Romance, Bélica).
-  const safeFilter = x => x.poster_path && x.adult !== true && !(x.genre_ids || []).some(g => [27,53,80,10749,10752].includes(g));
+  // Doble blindaje: filtros del servidor (géneros/edad) + descarte local de
+  // adultos y animación para adultos.
+  const safeMovie = x => x.poster_path && x.adult !== true && isReleased(x) && isChildCatalogItem(x, "movie");
+  const safeSeries = x => x.poster_path && x.adult !== true && isReleased(x) && isChildCatalogItem(x, "tv");
   infiniteGrid($("#kidsMoviesGrid"), "/discover/movie", {
-    with_genres:"10751|16", without_genres:"27,53,80,10749,10752", include_adult:false,
-    certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"
-  }, "movie", safeFilter, null, {countSelector:"#kidsMovieCount", syncPage:false});
+    without_genres:KIDS_EXCLUDED_GENRES, include_adult:false,
+    certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"
+  }, "movie", safeMovie, null, {countSelector:"#kidsMovieCount", syncPage:false});
   infiniteGrid($("#kidsSeriesGrid"), "/discover/tv", {
-    with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false,
-    sort_by:"popularity.desc"
-  }, "tv", safeFilter, null, {countSelector:"#kidsSeriesCount", syncPage:false});
+    without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false,
+    certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"
+  }, "tv", safeSeries, null, {countSelector:"#kidsSeriesCount", syncPage:false});
 }
 
 function listPage(k){
@@ -1536,11 +1561,10 @@ function getCert(d, type){
 function isChildApprovedDetail(data,type){
   if (data.adult === true) return false;
   const genres = (data.genres || []).map(g => g.id);
-  // Series: exclusivamente Kids (10762); películas: Familia/Animación infantil.
-  const allowed = type === "tv" ? [10762] : [16, 10751];
-  if (!genres.some(id => allowed.includes(id)) || genres.some(id => [27, 53, 80, 10749, 10752].includes(id))) return false;
-  const cert = getCert(data, type);
-  return !cert || /^(ATP|G|PG|U|AL|0|TV-Y|TV-Y7|TV-G|TV-PG)$/i.test(cert);
+  if (!isChildGenres(type, genres)) return false;
+  const cert = getCert(data, type).trim();
+  if (!cert) return true;
+  return !/^(?:R|NC-17|X|18|18\+|MA15\+|R18\+?|TV-MA|TV-18)$/i.test(cert);
 }
 function providersHTML(p){
   if (!p) return `<p class="muted">No hay información de plataformas para ${esc(REGIONS[REGION] || REGION)}.</p>`;
@@ -1604,18 +1628,6 @@ async function detail(type, id, options = {}){
   const kidFilter = x => x.poster_path && (!kidsModeEnabled || isChildCatalogItem(x, type));
   const recs = (d.recommendations?.results || []).filter(kidFilter).map(x => card(x, type)).join("");
   const sim = (d.similar?.results || []).filter(kidFilter).map(x => card(x, type)).join("");
-  const kws = (d.keywords?.keywords || d.keywords?.results || []).slice(0, 20);
-  const langName = (() => { try{ return new Intl.DisplayNames(["es"], {type:"language"}).of(d.original_language); }catch(e){ return d.original_language; } })();
-  const info = [
-    ["Título original", esc(otitle)],
-    ["Estado", esc(d.status || "—")],
-    ["Idioma original", esc(langName || "—")],
-    type === "movie" ? ["Presupuesto", money(d.budget)] : ["Cadena", esc((d.networks || []).map(n => n.name).join(", ") || "—")],
-    type === "movie" ? ["Recaudación", money(d.revenue)] : ["Último episodio", d.last_episode_to_air ? `T${d.last_episode_to_air.season_number}E${d.last_episode_to_air.episode_number} · ${fmtDate(d.last_episode_to_air.air_date)}` : "—"],
-    ["País", esc((d.production_countries || []).map(c => c.name).join(", ") || (d.origin_country || []).join(", ") || "—")],
-    ["Productoras", esc((d.production_companies || []).slice(0, 4).map(c => c.name).join(", ") || "—")],
-    d.external_ids?.imdb_id ? ["IMDb", `<a href="https://www.imdb.com/title/${esc(d.external_ids.imdb_id)}/" target="_blank" rel="noopener" style="color:var(--gold)">${esc(d.external_ids.imdb_id)} ↗</a>`] : null
-  ].filter(Boolean).map(([k, v]) => `<div><b>${k}</b>${v}</div>`).join("");
   const seasons = type === "tv" ? (d.seasons || []).filter(s => s.season_number > 0) : [];
   const seasonList = seasons.length ? seasons : (d.seasons || []);
   const requestedSeason = Number(options.season) || 0;
@@ -1661,7 +1673,7 @@ async function detail(type, id, options = {}){
   </section>
   ${overlayPlayback && type === "tv" ? episodeBrowserHTML : ""}
   <nav class="detail-tabs" role="tablist" aria-label="Secciones del título">
-    ${(overlayPlayback ? (tvDetail ? [["similares","Similares"]] : [["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]]) : [["ver","Ver"],["reparto","Reparto"],["detalles","Detalles"],["similares","Similares"],["trailer","Tráiler"]]).map(([key,label], i) => { const active = overlayPlayback ? key === defaultOverlayTab : i === 0; return `<button class="detail-tab ${active ? "active" : ""}" role="tab" aria-selected="${active}" data-detail-tab="${key}">${label}</button>`; }).join("")}
+    ${(overlayPlayback ? (tvDetail ? [["similares","Similares"]] : [["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]]) : [["ver","Ver"],["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]]).map(([key,label], i) => { const active = overlayPlayback ? key === defaultOverlayTab : i === 0; return `<button class="detail-tab ${active ? "active" : ""}" role="tab" aria-selected="${active}" data-detail-tab="${key}">${label}</button>`; }).join("")}
   </nav>
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-ver" role="tabpanel">
     <h2 class="player-title">Ver ahora: ${esc(title)}</h2>
@@ -1669,9 +1681,6 @@ async function detail(type, id, options = {}){
     ${futureRelease ? '<p class="future-detail-note">Este título todavía no está disponible para reproducir.</p>' : `<div class="player-frame player-poster-frame" id="player-${d.id}" style="--player-poster:url('${img(d.backdrop_path || d.poster_path, "original")}')"><iframe src="about:blank" title="Reproductor de video" tabindex="0" width="100%" height="100%" frameBorder="0" allowFullScreen allow="autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback" referrerPolicy="origin"></iframe><button type="button" class="player-poster-play" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}" aria-label="Reproducir ${esc(title)}">▶</button></div>`}
   </section>`}
   ${tvDetail ? "" : `<section class="detail-panel" id="panel-reparto" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "reparto" ? "" : "hidden"}>${staticRow("Reparto", cast)}${tvApp && crewBits.length ? `<section class="block"><h2>${type === "movie" ? "Dirección y guion" : "Creación"}</h2><div class="crew">${crewBits.join("")}</div></section>` : ""}</section>`}
-  ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-detalles" role="tabpanel" hidden>
-    <section class="block"><h2>Información</h2><div class="info">${info}</div>${kws.length ? `<div style="margin-top:18px"><b class="muted" style="font-size:12px;text-transform:uppercase;letter-spacing:1px">Palabras clave</b><div class="kw">${kws.map(k => `<span>${esc(k.name)}</span>`).join("")}</div></div>` : ""}</section>
-  </section>`}
   <section class="detail-panel" id="panel-similares" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "similares" ? "" : "hidden"}>${staticRow("Recomendadas", recs)}${staticRow("Títulos similares", sim)}${overlayPlayback && defaultOverlayTab === "similares" && !recs && !sim ? '<section class="block"><p class="muted">No hay títulos similares disponibles.</p></section>' : ""}</section>
   <section class="detail-panel" id="panel-trailer" role="tabpanel" hidden>${staticRow("Tráileres y videos", vids)}</section>`;
   $$("[data-detail-tab]").forEach(tab => tab.onclick = () => activateDetailTab(tab.dataset.detailTab));
@@ -4019,7 +4028,7 @@ function renderSettings(status = ""){
   openModal(`<section class="settings-modal">
     <h2>Configuración</h2><p class="muted">Preferencias guardadas en este dispositivo.</p>
     <div class="settings-card"><h3>Modo Infantil</h3>
-      <p class="muted">Muestra solo películas y series aptas para niños. Para volver al catálogo completo se requiere el PIN de 4 dígitos.</p>
+      <p class="muted">Muestra solo contenido familiar (sin películas de adultos ni animación para adultos). Para volver al catálogo completo se requiere el PIN de 4 dígitos.</p>
       <button id="kidsToggleBtn" class="btn primary" type="button">${kidsModeEnabled ? "Desactivar modo infantil" : hasPin ? "Activar modo infantil" : "Crear PIN y activar"}</button>
       <p class="muted" role="status">${kidsModeEnabled ? "Modo infantil activado" : hasPin ? "Modo infantil desactivado · PIN configurado" : "Todavía no hay un PIN configurado"}</p>
       ${status ? `<p class="muted">${esc(status)}</p>` : ""}
@@ -4033,27 +4042,47 @@ function renderSettings(status = ""){
 function openSettings(){ renderSettings(); }
 function renderPinScreen(mode){
   const creating = mode === "create";
-  let value = "", busy = false;
-  openModal(`<section class="settings-modal pin-modal">
-    <h2>${creating ? "Crear PIN de 4 dígitos" : "Ingresá tu PIN"}</h2>
-    <p class="muted">${creating ? "Elegí un código para activar y salir del modo infantil." : "Necesitás el código de adulto para desactivar el modo infantil."}</p>
-    <div id="pinDisplay" class="pin-dots" aria-label="PIN ingresado" aria-live="polite"></div>
-    <div id="pinPad" class="pin-pad">${[1,2,3,4,5,6,7,8,9].map(n => `<button type="button" data-pin="${n}" aria-label="${n}">${n}</button>`).join("")}<button type="button" data-pin="del" aria-label="Borrar">⌫</button><button type="button" data-pin="0" aria-label="0">0</button></div>
-    <p id="pinStatus" class="muted" role="status"></p>
-    <button id="pinCancel" class="btn ghost" type="button">Cancelar</button>
-  </section>`,"settings-modal-shell");
+  let value = "", firstPin = "", confirmStage = false, busy = false;
+  const heading = () => creating && confirmStage ? "Confirmá tu PIN" : creating ? "Creá tu PIN" : "Ingresá tu PIN";
+  const subtitle = () => creating
+    ? (confirmStage ? "Repetí los 4 dígitos para confirmar el código." : "Elegí un código de 4 dígitos para activar el modo infantil.")
+    : "Ingresá el código de adulto para desactivar el modo infantil.";
+  openModal(`<section class="settings-modal pin-modal" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
+    <div class="pin-head"><div class="pin-lock" aria-hidden="true">🔒</div><div><h2 id="pinTitle">${heading()}</h2><p id="pinSubtitle" class="muted">${subtitle()}</p></div></div>
+    <div id="pinDisplay" class="pin-slots" aria-label="PIN ingresado" aria-live="polite"></div>
+    <div id="pinPad" class="pin-pad" role="group" aria-label="Teclado numérico">${[1,2,3,4,5,6,7,8,9].map(n => `<button type="button" data-pin="${n}" aria-label="${n}">${n}</button>`).join("")}<span class="pin-spacer" aria-hidden="true"></span><button type="button" data-pin="0" aria-label="0">0</button><button type="button" data-pin="del" class="pin-key-del" aria-label="Borrar último dígito">⌫</button></div>
+    <p id="pinStatus" class="pin-status" role="status" aria-live="polite"></p>
+    <button id="pinCancel" class="btn ghost pin-cancel" type="button">Cancelar</button>
+  </section>`,"settings-modal-shell pin-modal-shell");
   const display = $("#pinDisplay"), status = $("#pinStatus");
-  const paint = () => { display.textContent = "●".repeat(value.length) + "○".repeat(4 - value.length); };
+  const paint = () => {
+    display.innerHTML = Array.from({length:4}, (_, i) => `<span class="pin-slot ${i < value.length ? "filled" : ""}"></span>`).join("");
+    display.setAttribute("aria-label", `PIN ingresado: ${value.length} de 4 dígitos`);
+  };
+  const setStatus = (text, error = false) => { status.textContent = text; status.classList.toggle("error", error); };
+  const refreshCopy = () => { const t = $("#pinTitle"), s = $("#pinSubtitle"); if (t) t.textContent = heading(); if (s) s.textContent = subtitle(); };
   const press = async digit => {
     if (busy) return;
     if (digit === "del"){ value = value.slice(0, -1); paint(); return; }
     if (!/^\d$/.test(digit) || value.length >= 4) return;
+    if (status.textContent) setStatus("");
     value += digit; paint();
     if (value.length < 4) return;
-    busy = true; status.textContent = "Verificando…";
-    if (creating){ store.set(KIDS_PIN_KEY, await codeDigest(value)); toast("PIN guardado. Modo infantil activado."); setKidsMode(true); }
-    else if ((await codeDigest(value)) === store.get(KIDS_PIN_KEY, "")){ setKidsMode(false); toast("Modo infantil desactivado."); }
-    else { status.textContent = "PIN incorrecto. Intentá de nuevo."; value = ""; paint(); busy = false; }
+    if (creating){
+      if (!confirmStage){ firstPin = value; confirmStage = true; value = ""; paint(); refreshCopy(); setStatus(""); return; }
+      if (value !== firstPin){
+        firstPin = ""; confirmStage = false; value = ""; paint(); refreshCopy();
+        setStatus("Los PIN no coinciden. Intentá de nuevo.", true); return;
+      }
+      busy = true; setStatus("Guardando PIN…");
+      store.set(KIDS_PIN_KEY, await codeDigest(value));
+      toast("PIN guardado. Modo infantil activado.");
+      setKidsMode(true);
+      return;
+    }
+    busy = true; setStatus("Verificando…");
+    if ((await codeDigest(value)) === store.get(KIDS_PIN_KEY, "")){ setKidsMode(false); toast("Modo infantil desactivado."); }
+    else { value = ""; paint(); setStatus("PIN incorrecto. Intentá de nuevo.", true); busy = false; }
   };
   pinPress = press;
   $$("#pinPad button").forEach(button => button.addEventListener("click", () => press(button.dataset.pin)));

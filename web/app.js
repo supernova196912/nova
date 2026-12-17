@@ -1307,7 +1307,7 @@ function renderHero(items){
     <div class="hero-carousel-controls" aria-label="Destacados">
         <button class="hero-arrow" type="button" data-hero-step="-1" aria-label="Destacado anterior">‹</button>
         <div class="hero-indicators hero-thumbnails" role="group" aria-label="Elegir destacado">
-          ${items.map((x, k) => `<button class="hero-thumb ${k === cur ? "active" : ""}" type="button" data-slide="${k}" aria-label="Mostrar ${esc(titleOf(x))}" aria-pressed="${k === cur}"><img loading="lazy" src="${img(x.poster_path, "w342")}" alt=""><span>${esc(titleOf(x))}</span></button>`).join("")}
+          ${items.map((x, k) => `<button class="hero-thumb ${k === cur ? "active" : ""}" type="button" data-slide="${k}" aria-label="Mostrar ${esc(titleOf(x))}" aria-pressed="${k === cur}"><span class="hero-thumb-poster"><img loading="lazy" src="${img(x.poster_path || x.backdrop_path, "w342")}" alt=""></span><span class="hero-thumb-title">${esc(titleOf(x))}</span></button>`).join("")}
         </div>
         <button class="hero-arrow" type="button" data-hero-step="1" aria-label="Siguiente destacado">›</button>
     </div>`;

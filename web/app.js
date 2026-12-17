@@ -2107,11 +2107,11 @@ function syncTvVideoViewport(video){
     // que Android WebView recalcule la superficie del video al cambiar de
     // resolución (bug del video agrandado/mostrando solo un cuarto).
     ["width", "height", "maxWidth", "maxHeight", "objectFit", "transform", "zoom"].forEach(prop => video.style.removeProperty(prop));
-    video.style.setProperty("--tv-video-nudge", "1px");
+    video.classList.add("tv-video-reflow");
     void video.offsetWidth;
     state.viewportTimer = setTimeout(() => {
       if (tvPlayer !== state || state.video !== video) return;
-      video.style.removeProperty("--tv-video-nudge");
+      video.classList.remove("tv-video-reflow");
       void video.offsetWidth;
     }, 40);
   } catch(e){}
@@ -2722,7 +2722,7 @@ function tvStartVideo(url, kind, opts = {}){
   tvSetSpinner(opts.statusText || fallbackStatus);
   state.firstPlay = false;
   if (kind === "mp4" || !(window.Hls && window.Hls.isSupported())){
-    try { video.style.removeProperty("--tv-video-nudge"); } catch(e){}
+    try { video.classList.remove("tv-video-reflow"); } catch(e){}
     video.src = url;
     // MP4 directo: la sincronía es interna del contenedor, sin botón de resync.
     $("#tvPlResync")?.setAttribute("hidden", "");

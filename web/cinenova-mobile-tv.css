@@ -1022,11 +1022,9 @@ body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerEdgeTop { pointer-ev
 #tvPlayerPoster[hidden] { display: none !important; }
 #tvPlayerVideo {
   position: absolute !important;
-  top: calc(var(--tv-video-nudge, 0px) / 2) !important;
-  left: calc(var(--tv-video-nudge, 0px) / 2) !important;
-  right: 0 !important; bottom: 0 !important;
-  width: calc(100% - var(--tv-video-nudge, 0px)) !important;
-  height: calc(100% - var(--tv-video-nudge, 0px)) !important;
+  inset: 0 !important;
+  top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
+  width: 100% !important; height: 100% !important;
   max-width: 100% !important; max-height: 100% !important;
   min-width: 0 !important; min-height: 0 !important;
   margin: 0 !important; padding: 0 !important; border: 0 !important;
@@ -1034,6 +1032,12 @@ body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerEdgeTop { pointer-ev
   transform: none !important; -webkit-transform: none !important; zoom: 1 !important;
   background: #000 !important;
   display: block !important;
+}
+/* Reflow transitorio (1 frame) para que Android WebView recalcule la superficie
+   del video; la base siempre vuelve a 100% sin calc ni variables CSS. */
+#tvPlayerVideo.tv-video-reflow {
+  width: 99.9% !important;
+  height: 99.9% !important;
 }
 #tvPlayerOverlay.tv-player-backdrop #tvPlayerVideo { background: transparent !important; }
 /* Embed (Vimeos/VidHide/StreamWish/Filemoon/2embed) a pantalla completa, igual

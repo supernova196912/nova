@@ -62,15 +62,33 @@ configurePlayerHlsBuffer();
 const app = $("#app");
 const KIDS_MODE_KEY = "cinenova-kids-mode";
 const KIDS_PIN_KEY = "cinenova-parent-pin";
-// Modo infantil: dibujitos animados, familia y contenido para niños pequeños.
-const KIDS_MOVIE_GENRES = "16|10751";
-const KIDS_TV_GENRES = "16|10751|10762";
+// Modo infantil (<7 años): películas Familia PG; series Infantil/Animación TV-PG.
+const KIDS_MOVIE_GENRES = "10751";
+const KIDS_TV_GENRES = "10762|16";
 const KIDS_EXCLUDED_GENRES = "27,53,80,10749,10752";
 const KIDS_TV_EXCLUDED_GENRES = "27,53,80,10749,10752,10763,10764,10766,10767,10768";
 const KIDS_MOVIE_EXCLUDED_IDS = [27,53,80,10749,10752];
 const KIDS_TV_EXCLUDED_IDS = [27,53,80,10749,10752,10763,10764,10766,10767,10768];
 const KIDS_MOVIE_CERT_MAX = "PG";
 const KIDS_TV_CERT_MAX = "TV-PG";
+const FOREIGN_SCRIPT = /[\u0400-\u04FF\u0530-\u058F\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+function isReadableTitleItem(item){
+  if (!item || typeof item !== "object") return true;
+  const primary = String(item.title || item.name || "").trim();
+  if (!primary || !FOREIGN_SCRIPT.test(primary)) return true;
+  const latinAlt = [item.original_title, item.original_name, item.title, item.name]
+    .find(value => typeof value === "string" && value.trim() && !FOREIGN_SCRIPT.test(value));
+  if (latinAlt){
+    if (item.title && FOREIGN_SCRIPT.test(item.title)) item.title = latinAlt;
+    if (item.name && FOREIGN_SCRIPT.test(item.name)) item.name = latinAlt;
+    return true;
+  }
+  return false;
+}
+function filterApiResponse(data){
+  if (data && Array.isArray(data.results)) data.results = data.results.filter(isReadableTitleItem);
+  return data;
+}
 let kidsModeEnabled = store.get(KIDS_MODE_KEY, false) === true;
 let currentDetailContext = null;
 let currentEpisodeCount = 1;
@@ -192,12 +210,12 @@ function api(path, params = {}){
   u.searchParams.set("language", CONFIG.LANG);
   for (const [k, v] of Object.entries(kidsApiParams(path, params))) if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, v);
   const ck = u.toString();
-  if (CINE.fetchJSON) return CINE.fetchJSON(ck, CINE.ttlForPath ? CINE.ttlForPath(path) : 3600000);
+  if (CINE.fetchJSON) return CINE.fetchJSON(ck, CINE.ttlForPath ? CINE.ttlForPath(path) : 3600000).then(filterApiResponse);
   if (cache.has(ck)) return cache.get(ck);
   const p = fetch(u, { headers: { accept: "application/json" } })
     .then(async r => {
       if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
+      return filterApiResponse(await r.json());
     })
     .catch(e => { cache.delete(ck); throw e; });
   cache.set(ck, p);
@@ -926,13 +944,19 @@ function isChildGenres(media, genres){
   if (genres.includes(16) && !genres.some(id => [10751,10762,28,12,10759].includes(id))) return false;
   return true;
 }
+function isChildContentGenres(media, genres){
+  const family = genres.includes(10751);
+  const kids = genres.includes(10762);
+  const animation = genres.includes(16);
+  // Menores de 7: películas solo de género Familia; series Infantil o Animación familiar.
+  return media === "tv" ? (kids || (animation && family)) : family;
+}
 function isChildCatalogItem(item, type = item.media_type){
   if (!item || type === "person" || item.adult === true) return false;
   const media = type === "tv" || type === "movie" ? type : item.media_type;
   if (media !== "tv" && media !== "movie") return false;
   const genres = item.genre_ids || (item.genres || []).map(g => g.id) || [];
-  const allowed = media === "tv" ? [16, 10751, 10762] : [16, 10751];
-  return genres.some(id => allowed.includes(id)) && isChildGenres(media, genres);
+  return isChildContentGenres(media, genres) && isChildGenres(media, genres);
 }
 function rowEpisode(item){
   const episode = item?.last_episode_to_air;
@@ -1064,7 +1088,7 @@ function tvPaintFocus(title, parts, overview, visible = true){
     const t = root.querySelector(titleSel), m = root.querySelector(metaSel), o = root.querySelector(ovSel);
     if (t) t.textContent = title;
     if (m) m.innerHTML = parts.map(part => `<span>${esc(part)}</span>`).join('<span class="tv-meta-dot" aria-hidden="true">•</span>');
-    if (o) o.textContent = overview;
+    if (o){ o.textContent = overview || ""; o.style.display = overview ? "" : "none"; }
     root.classList.toggle("visible", visible);
   };
   paint($("#tvFocusInfo"), "#tvFocusTitle", "#tvFocusMeta", "#tvFocusOverview");
@@ -1083,7 +1107,7 @@ function tvUpdateFocusInfo(card){
   const type = ds.mediaType === "tv" ? "SERIE" : ds.mediaType === "more" ? "CATEGORÍA" : "PELÍCULA";
   const vote = Number(ds.voteAverage) || 0;
   const parts = [ds.year || "", type, ds.genres || "", vote > 0 ? `★ ${vote.toFixed(1)}` : ""].filter(Boolean);
-  const overview = ds.overview || (ds.mediaType === "more" ? "Abrí la lista completa de esta categoría." : "Sinopsis no disponible.");
+  const overview = ds.overview || (ds.mediaType === "more" ? "Abrí la lista completa de esta categoría." : "");
   tvPaintFocus(title, parts, overview, true);
   tvSetBackdrop(backdrop, poster);
   if (ds.mediaType !== "more" && (!ds.overview || !backdrop) && !tvDetailRequested.has(card)) tvFetchFocusDetails(card);
@@ -1104,14 +1128,9 @@ function tvFetchFocusDetails(card){
   if (tvDetailRequested.has(card)) return;
   tvDetailRequested.add(card);
   const langs = ["es-MX", "es-ES"];
-  const request = i => {
-    const u = new URL(API_BASE_URL.replace(/\/$/, "") + "/api/tmdb/" + type + "/" + encodeURIComponent(ds.tvId));
-    u.searchParams.set("language", langs[i]);
-    return fetch(u, { headers: { accept: "application/json" } })
-      .then(r => r.ok ? r.json() : null)
-      .then(d => d && (d.overview || d.backdrop_path) ? d : i + 1 < langs.length ? request(i + 1) : d)
-      .catch(() => i + 1 < langs.length ? request(i + 1) : null);
-  };
+  const request = i => api(`/${type}/${encodeURIComponent(ds.tvId)}`, {language: langs[i]})
+    .then(d => d && (d.overview || d.backdrop_path) ? d : i + 1 < langs.length ? request(i + 1) : d)
+    .catch(() => i + 1 < langs.length ? request(i + 1) : null);
   request(0).then(d => {
     if (d) tvDetailCache.set(key, d); else tvDetailCache.delete(key);
     if (d) tvApplyFocusDetails(card, d);
@@ -1140,6 +1159,9 @@ function drawTvCategory(row, items, scroller, focusFirst){
     episode: row.episodeFromItem ? rowEpisode(it) : null
   })).join("");
   scroller.innerHTML = cards + tvSeeMoreCard(row, items[items.length - 1]);
+  [...scroller.querySelectorAll("a.card[data-tv-id]")].slice(0, 10).forEach(card => {
+    if (!card.dataset.overview) tvFetchFocusDetails(card);
+  });
   scroller.scrollLeft = 0;
   if (!focusFirst) return;
   requestAnimationFrame(() => {
@@ -1310,7 +1332,7 @@ function renderHero(items){
       <p>${esc(ov)}</p>
       <div class="actions">
         <a class="btn" data-hero-action="watch" href="${detailHref(type,it)}">▶ Ver ahora</a>
-        <button class="btn ghost" data-hero-action="trailer" data-act="trailer" data-type="${type}" data-id="${it.id}">Tráiler</button>
+        ${isTvMode ? "" : `<button class="btn ghost" data-hero-action="trailer" data-act="trailer" data-type="${type}" data-id="${it.id}">Tráiler</button>`}
         <button class="btn ghost ${fav ? "fav-on" : ""}" data-hero-action="favorite" data-act="fav" data-type="${type}" data-id="${it.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>
       </div>
     <div class="hero-carousel-controls" aria-label="Destacados">
@@ -1577,8 +1599,7 @@ function getCert(d, type){
 function isChildApprovedDetail(data,type){
   if (data.adult === true) return false;
   const genres = (data.genres || []).map(g => g.id);
-  const allowed = type === "tv" ? [16, 10751, 10762] : [16, 10751];
-  if (!genres.some(id => allowed.includes(id)) || !isChildGenres(type, genres)) return false;
+  if (!isChildContentGenres(type, genres) || !isChildGenres(type, genres)) return false;
   let cert = "";
   if (type === "movie"){
     const us = (data.release_dates?.results || []).find(a => a.iso_3166_1 === "US");
@@ -1615,8 +1636,7 @@ async function detail(type, id, options = {}){
     app.innerHTML = `<div class="page"><h1>No disponible en modo infantil</h1><p class="muted">Este título no tiene una clasificación infantil confirmada.</p><a class="btn primary" href="#/">Volver al inicio</a></div>`; return;
   }
   currentDetailContext = {id,type,title:titleOf(d),runTime:Number(d.episode_run_time?.[0]) || 45,posterPath:d.poster_path || "",backdropPath:d.backdrop_path || d.poster_path || ""};
-  if (!d.overview){ try{ const en = await api(`/${type}/${id}`, {language:"en-US"}); d.overview = en.overview; }catch(e){} }
-  if (t !== routeToken) return;
+  const overviewFallback = !d.overview ? api(`/${type}/${id}`, {language:"en-US"}).catch(() => null) : null;
   remember(d, type);
   const title = titleOf(d);
   const currentParts=parseHash().parts;
@@ -1686,10 +1706,9 @@ async function detail(type, id, options = {}){
         <div class="facts">${facts}</div>
         <div class="chips${plainDetailMeta ? " detail-meta-plain" : ""}">${genreChips}${networkChips}</div>
         ${d.tagline ? `<p class="tagline">“${esc(d.tagline)}”</p>` : ""}
-        <p class="overview">${esc(d.overview || "Sin sinopsis disponible.")}</p>
+        <p class="overview"${d.overview ? "" : ' style="display:none"'}>${esc(d.overview || "")}</p>
         <div class="actions">
           ${futureRelease ? '<span class="btn primary future-cta" role="status">Próximamente</span>' : `<button type="button" class="btn primary" tabindex="0" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}">▶ Reproducir</button>`}
-          ${tvDetail && trailer ? `<button class="btn ghost" type="button" data-act="trailer" data-key="${esc(trailer.key)}" data-type="${type}" data-id="${d.id}">▶ Tráiler</button>` : ""}
           ${canUseOfflineDownloads() ? offlineDownloadButton({tmdbId:d.id, mediaType:type, title, posterPath:d.poster_path || ""}) : ""}
           ${isTvMode ? "" : `<button class="btn ghost ${fav ? "fav-on" : ""}" data-act="fav" data-type="${type}" data-id="${d.id}">${fav ? "✓ En Mi lista" : "+ Mi lista"}</button>`}
           ${tvApp ? "" : '<button class="btn ghost" data-act="share">↗ Compartir</button>'}
@@ -1699,17 +1718,22 @@ async function detail(type, id, options = {}){
     </div>
   </section>
   ${overlayPlayback && type === "tv" ? episodeBrowserHTML : ""}
-  <nav class="detail-tabs" role="tablist" aria-label="Secciones del título">
-    ${(overlayPlayback ? (tvDetail ? [["similares","Similares"]] : [["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]]) : [["ver","Ver"],["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]]).map(([key,label], i) => { const active = overlayPlayback ? key === defaultOverlayTab : i === 0; return `<button class="detail-tab ${active ? "active" : ""}" role="tab" aria-selected="${active}" data-detail-tab="${key}">${label}</button>`; }).join("")}
-  </nav>
+  ${isTvMode ? "" : `<nav class="detail-tabs" role="tablist" aria-label="Secciones del título">
+    ${(overlayPlayback ? [["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]] : [["ver","Ver"],["reparto","Reparto"],["similares","Similares"],["trailer","Tráiler"]]).map(([key,label], i) => { const active = overlayPlayback ? key === defaultOverlayTab : i === 0; return `<button class="detail-tab ${active ? "active" : ""}" role="tab" aria-selected="${active}" data-detail-tab="${key}">${label}</button>`; }).join("")}
+  </nav>`}
   ${overlayPlayback ? "" : `<section class="detail-panel" id="panel-ver" role="tabpanel">
     <h2 class="player-title">Ver ahora: ${esc(title)}</h2>
     ${type === "tv" ? episodeBrowserHTML : ""}
     ${futureRelease ? '<p class="future-detail-note">Este título todavía no está disponible para reproducir.</p>' : `<div class="player-frame player-poster-frame" id="player-${d.id}" style="--player-poster:url('${img(d.backdrop_path || d.poster_path, "original")}')"><iframe src="about:blank" title="Reproductor de video" tabindex="0" width="100%" height="100%" frameBorder="0" allowFullScreen allow="autoplay; fullscreen; picture-in-picture; encrypted-media; remote-playback" referrerPolicy="origin"></iframe><button type="button" class="player-poster-play" data-act="play-detail" data-tab="ver" data-target="player-${d.id}" data-type="${type}" data-id="${d.id}" aria-label="Reproducir ${esc(title)}">▶</button></div>`}
   </section>`}
   ${tvDetail ? "" : `<section class="detail-panel" id="panel-reparto" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "reparto" ? "" : "hidden"}>${staticRow("Reparto", cast)}${tvApp && crewBits.length ? `<section class="block"><h2>${type === "movie" ? "Dirección y guion" : "Creación"}</h2><div class="crew">${crewBits.join("")}</div></section>` : ""}</section>`}
-  <section class="detail-panel" id="panel-similares" role="tabpanel" ${overlayPlayback && defaultOverlayTab === "similares" ? "" : "hidden"}>${staticRow("Recomendadas", recs)}${staticRow("Títulos similares", sim)}${overlayPlayback && defaultOverlayTab === "similares" && !recs && !sim ? '<section class="block"><p class="muted">No hay títulos similares disponibles.</p></section>' : ""}</section>
-  <section class="detail-panel" id="panel-trailer" role="tabpanel" hidden>${staticRow("Tráileres y videos", vids)}</section>`;
+  <section class="detail-panel" id="panel-similares" role="tabpanel" ${isTvMode || (overlayPlayback && defaultOverlayTab === "similares") ? "" : "hidden"}>${staticRow("Recomendadas", recs)}${staticRow("Títulos similares", sim)}${(isTvMode || (overlayPlayback && defaultOverlayTab === "similares")) && !recs && !sim ? '<section class="block"><p class="muted">No hay títulos similares disponibles.</p></section>' : ""}</section>
+  ${isTvMode ? "" : `<section class="detail-panel" id="panel-trailer" role="tabpanel" hidden>${staticRow("Tráileres y videos", vids)}</section>`}`;
+  if (overviewFallback) overviewFallback.then(en => {
+    if (t !== routeToken || !en?.overview) return;
+    const el = $(".dhero .overview");
+    if (el){ el.textContent = en.overview; el.style.display = ""; }
+  }).catch(() => {});
   $$("[data-detail-tab]").forEach(tab => tab.onclick = () => activateDetailTab(tab.dataset.detailTab));
   const playerFrame = $(`#player-${d.id} iframe`);
   // TV (body.tv-mode): ▶ Reproducir es el foco inicial de la ficha. Reintentos
@@ -1774,7 +1798,7 @@ async function episodeView(id, season, episode, slug){
   try{ d = await api(`/tv/${id}`, {append_to_response:"credits,videos,recommendations,external_ids", include_video_language:"es,en,null"}); }
   catch(e){ if (t === routeToken) notFound(); return; }
   if (t !== routeToken) return;
-  if (!d.overview){ try{ d.overview = (await api(`/tv/${id}`, {language:"en-US"})).overview; }catch(e){} }
+  const epOverviewFallback = !d.overview ? api(`/tv/${id}`, {language:"en-US"}).catch(() => null) : null;
   if (t !== routeToken) return;
   if (kidsModeEnabled && !isChildApprovedDetail(d, "tv")){ app.innerHTML = '<div class="page"><h1>No disponible en modo infantil</h1><a class="btn primary" href="#/">Volver al inicio</a></div>'; return; }
   let seasonData;
@@ -1825,7 +1849,7 @@ async function episodeView(id, season, episode, slug){
         <h1>${esc(title)}</h1>
         <h2>${esc(ep.name || `Episodio ${episode}`)}</h2>
         <div class="facts"><span class="rating">★ ${score(d.vote_average)}</span>${ep.air_date ? `<span>${fmtDate(ep.air_date)}</span>` : ""}${runtime ? `<span>${runtime} min</span>` : ""}${isWatched(id, season, episode) ? '<span class="episode-seen">✓ Visto</span>' : ""}</div>
-        <p class="overview">${esc(ep.overview || "Sin sinopsis disponible para este episodio.")}</p>
+        <p class="overview"${(ep.overview || d.overview) ? "" : ' style="display:none"'}>${esc(ep.overview || d.overview || "")}</p>
         <div class="actions">
           <button class="btn primary" type="button" data-act="episode-view-play" data-id="${id}" data-season="${season}" data-episode="${episode}" data-name="${esc(ep.name || "")}" data-runtime="${runtime}">▶ Reproducir episodio</button>
           ${download}
@@ -1837,6 +1861,11 @@ async function episodeView(id, season, episode, slug){
     </div>
     ${UI.breadcrumbs ? `<section class="block episode-other"><h2>Más episodios de la temporada</h2><div class="episode-grid">${episodes.map(e => UI.episodeCard ? UI.episodeCard(e, {seriesId:id, seriesTitle:title, season, currentEpisode:episode, isWatched:(s, n) => isWatched(id, s, n), downloadHTML:null}) : "").join("")}</div></section>` : ""}
   </article>`;
+  if (epOverviewFallback) epOverviewFallback.then(en => {
+    if (t !== routeToken || !en?.overview) return;
+    const el = $(".episode-view-info .overview");
+    if (el){ el.textContent = en.overview; el.style.display = ""; }
+  }).catch(() => {});
 }
 function filterEpisodeCards(query){
   const q = String(query || "").trim().toLocaleLowerCase("es");
@@ -2043,9 +2072,15 @@ function buildTvPlayerOverlay(title){
       <button type="button" id="tvPlResync" aria-label="Resincronizar audio y video en el segundo actual" hidden>Resincronizar</button>
       <button type="button" id="tvPlCc" aria-label="Subtítulos" hidden>CC</button>
     </div>`;
+  const skipIntro = document.createElement("button");
+  skipIntro.id = "tvPlSkipIntro"; skipIntro.type = "button"; skipIntro.className = "tv-pl-skip-intro";
+  skipIntro.textContent = "Saltar intro"; skipIntro.hidden = true;
+  const nextEpisode = document.createElement("button");
+  nextEpisode.id = "tvPlNextEpisode"; nextEpisode.type = "button"; nextEpisode.className = "tv-pl-next-episode";
+  nextEpisode.textContent = "Siguiente capítulo"; nextEpisode.hidden = true;
   $("#tvPlTitle", topBar).textContent = String(title || "");
-  overlay.append(video, spinner, edgeTop, topBar, menu, bottomBar);
-  return { overlay, video, spinner, edgeTop, topBar, menu, bottomBar };
+  overlay.append(video, spinner, edgeTop, topBar, menu, bottomBar, skipIntro, nextEpisode);
+  return { overlay, video, spinner, edgeTop, topBar, menu, bottomBar, skipIntro, nextEpisode };
 }
 
 /** Fuerza al compositor de Android WebView a recalcular el encuadre exacto del
@@ -2103,6 +2138,51 @@ function tvFmtTime(value){
   return (h ? h + ":" : "") + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
 }
 
+function tvUpdatePlaybackButtons(state, video){
+  if (!state || !video) return;
+  const isSeries = state.opts?.type === "tv";
+  const time = Number(video.currentTime) || 0;
+  const duration = Number(video.duration);
+  const skip = state.skipIntro;
+  if (skip){
+    const showSkip = isSeries && !state.skipDismissed && !video.ended && time >= 10 && time <= 150;
+    if (skip.hidden === showSkip) skip.hidden = !showSkip;
+  }
+  const next = state.nextEpisode;
+  if (next){
+    const nearEnd = (isFinite(duration) && duration > 180 && duration - time <= 75) || video.ended;
+    const target = state.nextTarget;
+    const showNext = isSeries && !state.nextDismissed && !!target && (time > 0 || video.ended) && nearEnd;
+    if (showNext && target) next.textContent = `▶ Siguiente capítulo · T${target.season} E${target.episode}`;
+    if (next.hidden === showNext) next.hidden = !showNext;
+  }
+}
+function tvSkipIntro(){
+  const state = tvPlayer;
+  if (!state || !state.video) return;
+  const video = state.video;
+  const duration = Number(video.duration);
+  let target = (Number(video.currentTime) || 0) + 85;
+  if (isFinite(duration) && duration > 0) target = Math.min(duration - 5, target);
+  try { video.currentTime = Math.max(0, target); } catch(e){}
+  state.skipDismissed = true;
+  if (state.skipIntro) state.skipIntro.hidden = true;
+  tvUpdateTime();
+  tvShowBottomBar(3000);
+}
+function tvPlayNextEpisode(){
+  const state = tvPlayer;
+  if (!state || !state.nextTarget) return;
+  const target = state.nextTarget;
+  const id = String(state.opts?.id || "").match(/\d+/)?.[0] || "";
+  const series = currentDetailContext;
+  if (!id || !series || series.type !== "tv") return;
+  state.nextDismissed = true;
+  if (state.nextEpisode) state.nextEpisode.hidden = true;
+  const metadata = { name: `Episodio ${target.episode}`, runtime: series.runTime || 45 };
+  closeTvPlayer();
+  startDetailPlayback(id, "tv", target.season, target.episode, metadata);
+}
 function tvUpdateTime(){
   const state = tvPlayer;
   if (!state) return;
@@ -2124,6 +2204,7 @@ function tvUpdateTime(){
     playBtn.textContent = video.paused ? "▶" : "❚❚";
     playBtn.setAttribute("aria-label", video.paused ? "Reproducir" : "Pausar");
   }
+  tvUpdatePlaybackButtons(state, video);
 }
 
 function tvShowTopBar(focus){
@@ -2747,6 +2828,8 @@ function wireTvPlayerUi(parts){
     tvResyncStream(true);
     tvShowBottomBar(2500);
   });
+  $("#tvPlSkipIntro", overlay)?.addEventListener("click", () => tvSkipIntro());
+  $("#tvPlNextEpisode", overlay)?.addEventListener("click", () => tvPlayNextEpisode());
   // Re-alineación automática tras saltos: al completarse un salto, recargar el
   // stream desde el timestamp actual para que audio y video vuelvan a casar.
   video.addEventListener("seeked", () => {
@@ -2819,10 +2902,22 @@ async function openTvPlayerOverlay(opts){
     embedTimer: 0,
     direct: null,
     proxied: false,
-    backdropUrl: overlayBackdropUrl
+    backdropUrl: overlayBackdropUrl,
+    skipIntro: parts.skipIntro,
+    nextEpisode: parts.nextEpisode,
+    skipDismissed: false,
+    nextDismissed: false,
+    nextTarget: null
   };
   tvShowBackdrop();
   wireTvPlayerUi(parts);
+  if (opts.type === "tv"){
+    resolveNextEpisodeTarget(opts.id, Number(opts.season) || 1, Number(opts.episode) || 1).then(target => {
+      if (!tvPlayer || tvPlayer.overlay !== parts.overlay) return;
+      tvPlayer.nextTarget = target;
+      tvUpdatePlaybackButtons(tvPlayer, tvPlayer.video);
+    }).catch(() => {});
+  }
   tvUpdateSwitchLabels();
   tvSetSpinner("Cargando película…");
   if (touchMode){ tvShowTopBar(); tvShowBottomBar(4000); }
@@ -2956,6 +3051,8 @@ function handleTvPlayerKey(rawKey){
   if (key === "ArrowUp"){ tvShowTopBar("server"); return true; }
   if (enter){
     if (document.activeElement?.id === "tvPlCc"){ tvToggleSubtitles(); return true; }
+    if (document.activeElement?.id === "tvPlSkipIntro"){ tvSkipIntro(); return true; }
+    if (document.activeElement?.id === "tvPlNextEpisode"){ tvPlayNextEpisode(); return true; }
     if (document.activeElement?.id === "tvPlResync"){
       tvResyncStream(true);
       tvShowBottomBar(3000);
@@ -2978,8 +3075,8 @@ function handleTvPlayerKey(rawKey){
   }
   if (key === "ArrowDown"){
     tvShowBottomBar(3000);
-    // Ciclo D-Pad: Resincronizar → CC (saltando el que esté oculto).
-    const order = [$("#tvPlResync"), $("#tvPlCc")].filter(el => el && !el.hidden);
+    // Ciclo D-Pad: Resincronizar → CC → Siguiente capítulo → Saltar intro.
+    const order = [$("#tvPlResync"), $("#tvPlCc"), $("#tvPlNextEpisode"), $("#tvPlSkipIntro")].filter(el => el && !el.hidden);
     const idx = order.indexOf(document.activeElement);
     const target = order[idx >= 0 ? (idx + 1) % order.length : 0];
     if (target){ try { target.focus({preventScroll:true}); } catch(e){} }
@@ -3613,19 +3710,21 @@ async function playFollowingEpisode(hint = null){
 /** E+1 dentro de la temporada indicada o, si ya no existe, T+1 · E1 (TMDB). */
 async function resolveNextEpisodeTarget(seriesId, season, episode){
   if(!seriesId) return null;
+  const seasonNumber = Number(season) || 1, episodeNumber = Number(episode) || 0;
   try{
-    const current=await api(`/tv/${seriesId}/season/${season}`);
-    const numbers=(current.episodes || []).map(item=>Number(item.episode_number)||0).filter(Boolean);
-    if(numbers.includes(episode)) return {season, episode};
-    const maxEpisode=numbers.length ? Math.max(...numbers) : 0;
-    if(episode<=maxEpisode) return null;
+    const current=await api(`/tv/${seriesId}/season/${seasonNumber}`);
+    const numbers=(current.episodes || []).map(item=>Number(item.episode_number)||0).filter(Boolean).sort((a,b)=>a-b);
+    const nextInSeason=numbers.find(n=>n>episodeNumber);
+    if(nextInSeason) return {season:seasonNumber, episode:nextInSeason};
     const detail=await api(`/tv/${seriesId}`);
-    const nextSeason=(detail.seasons || []).map(item=>Number(item.season_number)||0)
-      .filter(n=>n>season).sort((a,b)=>a-b)[0];
-    if(!nextSeason) return null;
-    const seasonData=await api(`/tv/${seriesId}/season/${nextSeason}`);
-    const first=(seasonData.episodes || []).map(item=>Number(item.episode_number)||0).filter(Boolean).sort((a,b)=>a-b)[0];
-    return first ? {season:nextSeason, episode:first} : null;
+    const laterSeasons=(detail.seasons || []).map(item=>Number(item.season_number)||0)
+      .filter(n=>n>seasonNumber).sort((a,b)=>a-b);
+    for(const nextSeason of laterSeasons){
+      const seasonData=await api(`/tv/${seriesId}/season/${nextSeason}`);
+      const first=(seasonData.episodes || []).map(item=>Number(item.episode_number)||0).filter(Boolean).sort((a,b)=>a-b)[0];
+      if(first) return {season:nextSeason, episode:first};
+    }
+    return null;
   }catch(e){ return null; }
 }
 

@@ -30,7 +30,7 @@
     if (isNew(item)) badges.push('<span class="mc-badge mc-new">Nuevo</span>');
     if (episode) badges.push(`<span class="mc-badge mc-episode">Nuevo ep. · T${Number(episode.season)} · E${Number(episode.episode)}</span>`);
     const extended = options.extended
-      ? `<p class="mc-overview">${esc(item.overview || "Sin sinopsis disponible.")}</p><span class="mc-extra">${item.number_of_seasons ? `${item.number_of_seasons} temporada${item.number_of_seasons === 1 ? "" : "s"}` : ""}</span>`
+      ? `${item.overview ? `<p class="mc-overview">${esc(item.overview)}</p>` : ""}<span class="mc-extra">${item.number_of_seasons ? `${item.number_of_seasons} temporada${item.number_of_seasons === 1 ? "" : "s"}` : ""}</span>`
       : "";
     return `<a class="${classes.join(" ")}" href="${href}" aria-label="${esc(title)}${rank ? `, posición ${rank}` : ""}">
       <span class="poster">${rank ? `<span class="mc-rank" aria-hidden="true">${rank}</span>` : ""}<img loading="lazy" src="${D.image(item.poster_path, "w342")}" alt="${esc(title)}">${Number(item.vote_average) > 0 ? `<span class="mc-score">★ ${D.scoreOf(item.vote_average)}</span>` : ""}</span>

@@ -12,7 +12,8 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const store = {
   get(k, d){ try{ const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } },
-  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} },
+  remove(k){ try{ localStorage.removeItem(k); }catch(e){} }
 };
 let API_BASE_URL = location.origin;
 const VIDEO_GATEWAY_DEFAULT = "https://vg-core.novapelis.workers.dev";
@@ -4028,25 +4029,38 @@ function renderSettings(status = ""){
   openModal(`<section class="settings-modal">
     <h2>Configuración</h2><p class="muted">Preferencias guardadas en este dispositivo.</p>
     <div class="settings-card"><h3>Modo Infantil</h3>
-      <p class="muted">Muestra solo contenido familiar (sin películas de adultos ni animación para adultos). Para volver al catálogo completo se requiere el PIN de 4 dígitos.</p>
+      <p class="muted">Muestra solo contenido familiar (sin películas de adultos ni animación para adultos). El PIN de 4 dígitos protege la salida del modo infantil y podés cambiarlo cuando quieras.</p>
       <button id="kidsToggleBtn" class="btn primary" type="button">${kidsModeEnabled ? "Desactivar modo infantil" : hasPin ? "Activar modo infantil" : "Crear PIN y activar"}</button>
-      <p class="muted" role="status">${kidsModeEnabled ? "Modo infantil activado" : hasPin ? "Modo infantil desactivado · PIN configurado" : "Todavía no hay un PIN configurado"}</p>
-      ${status ? `<p class="muted">${esc(status)}</p>` : ""}
+      <div class="pin-manage">
+        <span class="muted" role="status">${kidsModeEnabled ? "Modo infantil activado" : "Modo infantil desactivado"} · ${hasPin ? "PIN configurado" : "Sin PIN"}</span>
+        <div class="pin-manage-actions">
+          <button id="pinManageBtn" class="btn ghost btn-sm" type="button">${hasPin ? "Cambiar PIN" : "Crear PIN"}</button>
+          ${hasPin ? `<button id="pinRemoveBtn" class="btn ghost btn-sm pin-remove" type="button">Quitar PIN</button>` : ""}
+        </div>
+      </div>
+      ${status ? `<p class="muted" role="status">${esc(status)}</p>` : ""}
     </div>
   </section>`,"settings-modal-shell");
   $("#kidsToggleBtn")?.addEventListener("click", () => {
-    if (!kidsModeEnabled){ if (!hasPin) renderPinScreen("create"); else setKidsMode(true); }
+    if (!kidsModeEnabled){ if (!hasPin) renderPinScreen("create", { activate: true }); else setKidsMode(true); }
     else renderPinScreen("disable");
   });
+  $("#pinManageBtn")?.addEventListener("click", () => renderPinScreen(hasPin ? "change" : "create", { activate: false }));
+  $("#pinRemoveBtn")?.addEventListener("click", () => renderPinScreen("remove"));
 }
 function openSettings(){ renderSettings(); }
-function renderPinScreen(mode){
-  const creating = mode === "create";
-  let value = "", firstPin = "", confirmStage = false, busy = false;
-  const heading = () => creating && confirmStage ? "Confirmá tu PIN" : creating ? "Creá tu PIN" : "Ingresá tu PIN";
-  const subtitle = () => creating
-    ? (confirmStage ? "Repetí los 4 dígitos para confirmar el código." : "Elegí un código de 4 dígitos para activar el modo infantil.")
-    : "Ingresá el código de adulto para desactivar el modo infantil.";
+function renderPinScreen(mode, opts = {}){
+  const isCreate = mode === "create", isChange = mode === "change", isRemove = mode === "remove";
+  const activate = isCreate && opts.activate !== false;
+  let stage = isCreate ? "new" : "verify";
+  let value = "", firstPin = "", busy = false;
+  const heading = () => stage === "verify"
+    ? (isRemove ? "Quitar PIN" : isChange ? "PIN actual" : "Ingresá tu PIN")
+    : stage === "confirm" ? "Confirmá tu PIN" : "Creá tu PIN";
+  const subtitle = () => stage === "verify"
+    ? (isChange ? "Ingresá el PIN actual para cambiarlo." : isRemove ? "Ingresá el PIN actual para quitarlo." : "Ingresá el código de adulto para desactivar el modo infantil.")
+    : stage === "confirm" ? "Repetí los 4 dígitos para confirmar el código."
+    : activate ? "Elegí un código de 4 dígitos para activar el modo infantil." : "Elegí un código de 4 dígitos para proteger el modo infantil.";
   openModal(`<section class="settings-modal pin-modal" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
     <div class="pin-head"><div class="pin-lock" aria-hidden="true">🔒</div><div><h2 id="pinTitle">${heading()}</h2><p id="pinSubtitle" class="muted">${subtitle()}</p></div></div>
     <div id="pinDisplay" class="pin-slots" aria-label="PIN ingresado" aria-live="polite"></div>
@@ -4068,21 +4082,32 @@ function renderPinScreen(mode){
     if (status.textContent) setStatus("");
     value += digit; paint();
     if (value.length < 4) return;
-    if (creating){
-      if (!confirmStage){ firstPin = value; confirmStage = true; value = ""; paint(); refreshCopy(); setStatus(""); return; }
-      if (value !== firstPin){
-        firstPin = ""; confirmStage = false; value = ""; paint(); refreshCopy();
-        setStatus("Los PIN no coinciden. Intentá de nuevo.", true); return;
+    if (stage === "verify"){
+      busy = true; setStatus("Verificando…");
+      const ok = (await codeDigest(value)) === store.get(KIDS_PIN_KEY, "");
+      if (!ok){ value = ""; paint(); setStatus("PIN incorrecto. Intentá de nuevo.", true); busy = false; return; }
+      if (isRemove){
+        store.remove(KIDS_PIN_KEY);
+        if (kidsModeEnabled){ toast("PIN eliminado. Modo infantil desactivado."); setKidsMode(false); }
+        else { toast("PIN eliminado."); renderSettings("PIN eliminado."); }
+        return;
       }
-      busy = true; setStatus("Guardando PIN…");
-      store.set(KIDS_PIN_KEY, await codeDigest(value));
-      toast("PIN guardado. Modo infantil activado.");
-      setKidsMode(true);
+      if (mode === "disable"){ setKidsMode(false); toast("Modo infantil desactivado."); return; }
+      // change: pasar a elegir el PIN nuevo
+      busy = false; stage = "new"; value = ""; firstPin = ""; paint(); refreshCopy(); setStatus("");
       return;
     }
-    busy = true; setStatus("Verificando…");
-    if ((await codeDigest(value)) === store.get(KIDS_PIN_KEY, "")){ setKidsMode(false); toast("Modo infantil desactivado."); }
-    else { value = ""; paint(); setStatus("PIN incorrecto. Intentá de nuevo.", true); busy = false; }
+    if (stage === "new"){ firstPin = value; stage = "confirm"; value = ""; paint(); refreshCopy(); setStatus(""); return; }
+    // stage === "confirm"
+    if (value !== firstPin){
+      stage = "new"; firstPin = ""; value = ""; paint(); refreshCopy();
+      setStatus("Los PIN no coinciden. Intentá de nuevo.", true); return;
+    }
+    busy = true; setStatus("Guardando PIN…");
+    store.set(KIDS_PIN_KEY, await codeDigest(value));
+    if (isChange){ toast("PIN actualizado."); renderSettings("PIN actualizado."); return; }
+    if (activate){ toast("PIN guardado. Modo infantil activado."); setKidsMode(true); }
+    else { toast("PIN guardado."); renderSettings("PIN guardado."); }
   };
   pinPress = press;
   $$("#pinPad button").forEach(button => button.addEventListener("click", () => press(button.dataset.pin)));

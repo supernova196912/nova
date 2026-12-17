@@ -286,7 +286,8 @@ body.native-app footer{display:none!important}
 .fgrid a:hover,.fgrid button:hover{color:#fff}
 .copy{border-top:1px solid #1f1f1f;padding-top:18px;line-height:1.7}
 .copy a{color:#e50914}
-.footer-links{display:grid;gap:18px;margin-bottom:24px}.footer-quick,.footer-legal{display:flex;flex-wrap:wrap;gap:10px 18px}.footer-links a{color:var(--muted)}.footer-links a:hover{color:#fff}.legal-notice{max-width:900px;margin-top:10px;font-size:12px;line-height:1.6;color:#8c8c8c}.legal-page{max-width:1000px;min-height:55vh}.legal-page p{max-width:850px;line-height:1.8;color:#e5e5e5;margin:18px 0}
+.footer-links{display:grid;gap:18px;margin-bottom:24px}.footer-quick,.footer-legal{display:flex;flex-wrap:wrap;gap:10px 18px}.footer-links a{color:var(--muted)}.footer-links a:hover{color:#fff}
+body.kids-mode .footer-quick a[href*="genre="],body.kids-mode .footer-quick a[href*="network="],body.kids-mode .footer-quick a[href*="original_language="]{display:none}.legal-notice{max-width:900px;margin-top:10px;font-size:12px;line-height:1.6;color:#8c8c8c}.legal-page{max-width:1000px;min-height:55vh}.legal-page p{max-width:850px;line-height:1.8;color:#e5e5e5;margin:18px 0}
 
 /* MODAL / TOAST */
 .modal{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:20px}

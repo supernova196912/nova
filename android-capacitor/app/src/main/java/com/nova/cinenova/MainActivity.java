@@ -158,10 +158,9 @@ public class MainActivity extends BridgeActivity {
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setDatabaseEnabled(true);
-        boolean emulator = Build.FINGERPRINT.contains("generic")
-            || Build.MODEL.contains("Emulator")
-            || Build.MODEL.contains("Android SDK");
-        webView.setLayerType(emulator ? View.LAYER_TYPE_SOFTWARE : View.LAYER_TYPE_HARDWARE, null);
+        // Aceleración por hardware también en emulador: forzar LAYER_TYPE_SOFTWARE
+        // en Android Studio duplicaba el tiempo de arranque/render del reproductor.
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         // Evita enviar "X-Requested-With: com.nova.cinenova" a embeds externos
         // (*.workers.dev, tukiplay.com, filemoon.*): solo al origen propio.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {

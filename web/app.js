@@ -1380,7 +1380,13 @@ function catalogPage(forcedType, q){
   setSeo(`${title} — NOVAPELIS`, `Explora ${title.toLowerCase()} con filtros por género, plataforma, idioma y año.`, type === "tv" ? "/series" : "/peliculas");
   const link = values => catalogHref(type, {genre:genreSlug, sort:sortKey, network:networkSlug, original_language:lang, year:yr, ...values});
   const years = [""]; for (let y = new Date().getFullYear() + 1; y >= 1940; y--) years.push(String(y));
-  const genreOptions = CATALOG_GENRES.options(type);
+  let genreOptions = CATALOG_GENRES.options(type);
+  if (kidsModeEnabled){
+    const kidGenres = type === "tv"
+      ? ["animation","family","kids","action-adventure","comedy","sci-fi-fantasy"]
+      : ["animation","family","adventure","comedy","fantasy","science-fiction","music"];
+    genreOptions = genreOptions.filter(g => kidGenres.includes(g.slug));
+  }
   const active = [];
   if (genreName) active.push([genreName, link({genre:""})]);
   if (networkName) active.push([networkName, link({network:""})]);

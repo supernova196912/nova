@@ -2012,14 +2012,22 @@ window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType) => {
   if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
   const url = String(streamUrl || "").trim();
-  if (!/^https?:\/\//i.test(url)){ tvNextCandidate(); return; }
-  tvStartVideo(url, String(streamType || "").toLowerCase() === "mp4" ? "mp4" : "m3u8");
+  const pendingResume = Number(state.pendingResumeAt) || 0;
+  state.pendingResumeAt = 0;
+  if (!/^https?:\/\//i.test(url)){ tvNextCandidate(pendingResume); return; }
+  tvStartVideo(url, String(streamType || "").toLowerCase() === "mp4" ? "mp4" : "m3u8", {
+    resumeAt: pendingResume,
+    statusText: pendingResume > 0.5 ? "Reanudando…" : "Cargando película…",
+    keepRecovery: false
+  });
 };
 window.__onCinenovaEmbedFailed = requestId => {
   const state = tvPlayer;
   if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
-  tvNextCandidate();
+  const pendingResume = Number(state.pendingResumeAt) || 0;
+  state.pendingResumeAt = 0;
+  tvNextCandidate(pendingResume);
 };
 
 /* ===== REPRODUCTOR TV NATIVO (Android TV: overlay propio, sin iframes) ===== */
@@ -2037,6 +2045,11 @@ function buildTvPlayerOverlay(title){
   video.autoplay = true;
   video.setAttribute("playsinline", "");
   video.setAttribute("webkit-playsinline", "");
+  const poster = document.createElement("div");
+  poster.id = "tvPlayerPoster";
+  poster.className = "tv-player-poster";
+  poster.hidden = true;
+  poster.setAttribute("aria-hidden", "true");
   const spinner = document.createElement("div");
   spinner.className = "tv-player-spinner";
   spinner.innerHTML = '<div class="spinner"></div><span>Cargando película…</span>';
@@ -2077,28 +2090,30 @@ function buildTvPlayerOverlay(title){
   nextEpisode.id = "tvPlNextEpisode"; nextEpisode.type = "button"; nextEpisode.className = "tv-pl-next-episode";
   nextEpisode.textContent = "Siguiente capítulo"; nextEpisode.hidden = true;
   $("#tvPlTitle", topBar).textContent = String(title || "");
-  overlay.append(video, spinner, edgeTop, topBar, menu, bottomBar, nextEpisode);
-  return { overlay, video, spinner, edgeTop, topBar, menu, bottomBar, nextEpisode };
+  overlay.append(video, poster, spinner, edgeTop, topBar, menu, bottomBar, nextEpisode);
+  return { overlay, video, poster, spinner, edgeTop, topBar, menu, bottomBar, nextEpisode };
 }
 
 /** Fuerza al compositor de Android WebView a recalcular el encuadre exacto del
  *  video, evitando que quede desplazado/recortado al iniciar o al cambiar de
  *  resolución del stream (bug del cuarto de pantalla). */
 function syncTvVideoViewport(video){
-  if (!tvPlayer || tvPlayer.video !== video) return;
+  const state = tvPlayer;
+  if (!state || state.video !== video) return;
+  clearTimeout(state.viewportTimer);
   try {
-    // El encuadre lo define el CSS (absolute inset:0 + object-fit:contain). Se
-    // limpian estilos inline que Android WebView deja al cambiar resolución y
-    // que provocaban el video agrandado/recortado a un cuarto de pantalla.
-    video.style.removeProperty("width");
-    video.style.removeProperty("height");
-    video.style.removeProperty("transform");
-    video.style.removeProperty("zoom");
-    video.style.width = "100%";
-    video.style.height = "100%";
-    video.style.maxWidth = "100%";
-    video.style.maxHeight = "100%";
-    video.style.objectFit = "contain";
+    // El encuadre lo define el CSS (absolute inset + object-fit:contain). Se
+    // limpian estilos inline heredados y se fuerza un reflow real de 1 px para
+    // que Android WebView recalcule la superficie del video al cambiar de
+    // resolución (bug del video agrandado/mostrando solo un cuarto).
+    ["width", "height", "maxWidth", "maxHeight", "objectFit", "transform", "zoom"].forEach(prop => video.style.removeProperty(prop));
+    video.style.setProperty("--tv-video-nudge", "1px");
+    void video.offsetWidth;
+    state.viewportTimer = setTimeout(() => {
+      if (tvPlayer !== state || state.video !== video) return;
+      video.style.removeProperty("--tv-video-nudge");
+      void video.offsetWidth;
+    }, 40);
   } catch(e){}
 }
 
@@ -2127,12 +2142,19 @@ function tvShowBackdrop(){
   if (!state || !state.backdropUrl) return;
   state.overlay.classList.add("tv-player-backdrop");
   state.overlay.style.setProperty("--tv-player-backdrop", `url('${state.backdropUrl}')`);
+  // Capa propia por encima del <video>: en Android WebView la superficie de
+  // video puede tapar el fondo del overlay y dejar la carga en negro.
+  if (state.poster){
+    state.poster.style.backgroundImage = `linear-gradient(180deg, rgba(0,0,0,.28), rgba(0,0,0,.58)), url('${state.backdropUrl}')`;
+    state.poster.hidden = false;
+  }
 }
-/** Reproducción real confirmada: retira la imagen de fondo del overlay. */
+/** Reproducción real confirmada: retira la imagen de carga. */
 function tvDismissBackdrop(){
   const state = tvPlayer;
   if (!state) return;
   state.overlay.classList.remove("tv-player-backdrop");
+  if (state.poster) state.poster.hidden = true;
 }
 
 function tvFmtTime(value){
@@ -2388,7 +2410,8 @@ function tvSelectServer(candidate){
     return;
   }
   state.lang = String(candidate.language || "").toUpperCase() || state.lang;
-  tvPlayCandidate(index, "Cambiando servidor…");
+  const resume = tvResumeTime(state);
+  tvPlayCandidate(index, resume > 0.5 ? "Cambiando de servidor y reanudando…" : "Cambiando servidor…", { resumeAt: resume });
   tvShowTopBar("server");
 }
 
@@ -2443,6 +2466,7 @@ function tvSeek(delta){
     if (!live) return;
     const target = Number(live.pendingSeekTime) || 0;
     tvCancelPendingSeek(live);
+    live.lastKnownTime = target;
     try { live.video.currentTime = target; } catch(e){}
     tvUpdateTime();
   }, 260);
@@ -2478,22 +2502,29 @@ function tvToggleSubtitles(){
   tvShowBottomBar(2500);
 }
 
-function tvNextCandidate(){
+function tvNextCandidate(resumeAt){
   const state = tvPlayer;
   if (!state) return;
+  clearTimeout(state.recoveryTimer);
+  state.recoveryTimer = 0;
+  const target = Number.isFinite(Number(resumeAt)) ? Math.max(0, Number(resumeAt)) : tvResumeTime(state);
   if (state.index + 1 >= state.candidates.length){
     tvPlayerError("No se pudo reproducir este título. Pulsa ← Salir para volver.");
     return;
   }
-  tvPlayCandidate(state.index + 1, "Cambiando servidor…");
+  const label = target > 0.5 ? "Cambiando de servidor y reanudando…" : "Cambiando servidor…";
+  tvPlayCandidate(state.index + 1, label, { resumeAt: target });
 }
 
 function tvPlayerError(message){
   const state = tvPlayer;
   if (!state) return;
+  clearTimeout(state.recoveryTimer);
+  state.recoveryTimer = 0;
   tvDestroyHlsOf(state);
   tvRemoveEmbedFrame(state);
   state.error = true;
+  tvShowBackdrop();
   tvSetSpinner(message || "No se pudo reproducir este título.");
   tvShowTopBar("exit");
 }
@@ -2530,13 +2561,132 @@ function tvProxyFallbackUrl(direct){
     ) || "");
   } catch(e){ return ""; }
 }
-/** Reintenta el candidato actual envuelto en el proxy local (un solo intento). */
-function tvRetryViaProxy(state, mountKind){
+/** Tiempo de reproducción que debe conservarse al reconectar o cambiar de servidor. */
+function tvResumeTime(state = tvPlayer){
+  if (!state) return 0;
+  const video = state.video;
+  if (state.pendingSeekActive) return Math.max(0, Number(state.pendingSeekTime) || 0);
+  const current = Number(video?.currentTime) || 0;
+  if (current > 0.5) return current;
+  const last = Number(state.lastKnownTime) || 0;
+  return last > 0.5 ? last : 0;
+}
+/** true cuando el video ya está en el segundo de reanudación solicitado. */
+function tvAtResumeTarget(state, video){
+  const target = Number(state?.resumeAt) || 0;
+  if (target <= 0.5) return true;
+  if (!state.resumeApplied) return false;
+  return Math.abs((Number(video?.currentTime) || 0) - target) < 3.5;
+}
+/** Aplica el tiempo de reanudación cuando el stream ya tiene metadatos. */
+function tvApplyPendingResume(state, video){
+  if (!state || state.video !== video) return;
+  const target = Number(state.resumeAt) || 0;
+  if (target <= 0.5 || state.resumeApplied) return;
+  if (Math.abs((Number(video.currentTime) || 0) - target) > 2){
+    try { video.currentTime = target; } catch(e){}
+  }
+  state.resumeApplied = true;
+}
+/** Reintenta el candidato actual envuelto en el proxy local (mismo servidor). */
+function tvRetryViaProxy(state, mountKind, opts = {}){
   if (!state || !state.direct || state.proxied) return false;
   const local = tvProxyFallbackUrl(state.direct);
   if (!local) return false;
+  const resumeAt = Number.isFinite(Number(opts.resumeAt)) ? Number(opts.resumeAt) : tvResumeTime(state);
   state.proxied = true;
-  tvStartVideo(local, mountKind, { proxied: true, direct: state.direct, statusText: "Reintentando…" });
+  tvStartVideo(local, mountKind, {
+    proxied: true,
+    direct: state.direct,
+    resumeAt,
+    keepRecovery: opts.keepRecovery !== false,
+    statusText: opts.statusText || "Reintentando…"
+  });
+  return true;
+}
+/** Reinicia el mismo stream/servidor desde el segundo indicado (sin cambiar de candidato). */
+function tvRestartCurrentStream(state, resumeAt, options = {}){
+  if (!state || state.error) return false;
+  const stream = state.currentStream;
+  if (!stream?.url) return false;
+  const target = Number.isFinite(Number(resumeAt)) ? Number(resumeAt) : tvResumeTime(state);
+  tvStartVideo(stream.url, stream.kind, {
+    direct: state.direct,
+    proxied: state.proxied,
+    resumeAt: target,
+    keepRecovery: options.keepRecovery !== false,
+    statusText: options.statusText || "Reconectando…"
+  });
+  return true;
+}
+// Intentos en el mismo servidor antes de cambiar de candidato (≈11 s de gracia).
+const TV_RECOVERY_DELAYS = [300, 1000, 2000, 3200, 4500];
+/**
+ * Ante un error fatal de Hls.js/video: primero fuerza la recuperación en el
+ * mismo servidor (proxy local si aplica, recoverMediaError o reinicio del
+ * stream en el mismo timestamp). Solo tras agotar los intentos cambia de
+ * servidor, pasando el tiempo actual para reanudar allí.
+ */
+function tvRecoverCurrentServer(state, hls, data){
+  if (!state || state.error) return false;
+  if (state.recoveryTimer) return true;
+  if (hls && state.hls && state.hls !== hls) return true;
+  const resume = tvResumeTime(state);
+  const max = TV_RECOVERY_DELAYS.length;
+  if (state.recoveryAttempts >= max){
+    tvNextCandidate(resume);
+    return true;
+  }
+  state.recoveryAttempts += 1;
+  state.lastRecoveryAt = Date.now();
+  const attempt = state.recoveryAttempts;
+  const delay = TV_RECOVERY_DELAYS[attempt - 1] ?? 1500;
+  const type = String(data?.type || "");
+  const mediaError = type === String(window.Hls?.ErrorTypes?.MEDIA_ERROR || "mediaError");
+  const status = attempt === 1 ? "Reconectando con el mismo servidor…" : `Reconectando (${attempt}/${max})…`;
+  tvShowBackdrop();
+  tvSetSpinner(status);
+  state.recoveryTimer = setTimeout(() => {
+    const live = tvPlayer;
+    state.recoveryTimer = 0;
+    if (live !== state || state.error) return;
+    if (!state.hls || (hls && state.hls !== hls)) return;
+    const target = Math.max(resume, tvResumeTime(state));
+    if (target > 0.5) state.resumeAt = target;
+    const mountKind = state.currentStream?.kind === "mp4" ? "mp4" : "m3u8";
+    // Red: alternar entre proxy local y stream directo, siempre en el mismo
+    // servidor, para no quedarse atascado en una sola vía de red.
+    if (!mediaError && state.direct){
+      if (!state.proxied
+        && tvRetryViaProxy(state, mountKind, { resumeAt: target, keepRecovery: true, statusText: status })) return;
+      if (state.proxied){
+        state.proxied = false;
+        tvStartVideo(state.direct.url, mountKind, {
+          direct: state.direct,
+          proxied: false,
+          resumeAt: target,
+          keepRecovery: true,
+          statusText: status
+        });
+        return;
+      }
+    }
+    // Error de decodificación/medios: recuperar el pipeline MSE en caliente.
+    if (mediaError && state.hls?.recoverMediaError){
+      try {
+        if (attempt >= 2) state.hls.swapAudioCodec?.();
+        state.hls.recoverMediaError();
+        if (tvPlayer === state && state.hls && target > 0.5){
+          try { state.hls.startLoad(target); } catch(e){}
+        }
+      } catch(e){
+        tvRestartCurrentStream(state, target, { keepRecovery: true, statusText: status });
+      }
+      return;
+    }
+    // Red/manifiesto/otro: reinstanciar Hls.js sobre el mismo stream y timestamp.
+    tvRestartCurrentStream(state, target, { keepRecovery: true, statusText: status });
+  }, delay);
   return true;
 }
 
@@ -2547,18 +2697,32 @@ function tvStartVideo(url, kind, opts = {}){
   const mount = ++tvPlayerMountSeq;
   state.mount = mount;
   state.error = false;
+  clearTimeout(state.recoveryTimer);
+  state.recoveryTimer = 0;
+  clearTimeout(state.viewportTimer);
+  state.viewportTimer = 0;
   // Embed fuera: el <video> vuelve a ocupar la pantalla.
   tvRemoveEmbedFrame(state);
   state.direct = opts.direct || null;
   state.proxied = Boolean(opts.proxied);
+  state.currentStream = { url, kind };
+  const resumeAt = Math.max(0, Number(opts.resumeAt) || 0);
+  state.resumeAt = resumeAt > 0.5 ? resumeAt : 0;
+  state.resumeApplied = state.resumeAt <= 0.5;
+  if (!opts.keepRecovery) state.recoveryAttempts = 0;
   tvShowBackdrop();
   tvDestroyHlsOf(state);
   tvCancelPendingSeek(state);
   clearTimeout(state.seekSpinnerTimer);
+  state.seekSpinnerTimer = 0;
   try { video.pause(); } catch(e){}
-  tvSetSpinner(opts.statusText || (state.firstPlay ? "Cargando película…" : "Cambiando servidor…"));
+  const fallbackStatus = state.firstPlay
+    ? "Cargando película…"
+    : (state.resumeAt > 0.5 ? "Reanudando…" : "Cambiando servidor…");
+  tvSetSpinner(opts.statusText || fallbackStatus);
   state.firstPlay = false;
   if (kind === "mp4" || !(window.Hls && window.Hls.isSupported())){
+    try { video.style.removeProperty("--tv-video-nudge"); } catch(e){}
     video.src = url;
     // MP4 directo: la sincronía es interna del contenedor, sin botón de resync.
     $("#tvPlResync")?.setAttribute("hidden", "");
@@ -2588,7 +2752,8 @@ function tvStartVideo(url, kind, opts = {}){
     fragLoadingMaxRetry: 6,
     fragLoadingRetryDelay: 800,
     fragLoadingTimeOut: 20000,
-    startFragPrefetch: true
+    startFragPrefetch: true,
+    startPosition: state.resumeAt > 0.5 ? state.resumeAt : -1
   });
   state.hls = hls;
   const audioBtn = $("#tvPlAudio"); if (audioBtn) audioBtn.hidden = true;
@@ -2652,11 +2817,9 @@ function tvStartVideo(url, kind, opts = {}){
       return;
     }
     if (data.fatal !== true) return;
-    // Error de red/CORS en la carga directa: respaldo automático con el proxy
-    // local (LocalStreamProxy) antes de saltar al siguiente servidor.
-    const networkFailure = String(data.type || "") === String((window.Hls.ErrorTypes && window.Hls.ErrorTypes.NETWORK_ERROR) || "networkError");
-    if (networkFailure && tvRetryViaProxy(state, kind)) return;
-    tvNextCandidate();
+    // Primero recuperar en el mismo servidor; solo si es imposible, cambiar
+    // de candidato conservando el segundo actual (ver tvRecoverCurrentServer).
+    tvRecoverCurrentServer(state, hls, data);
   });
   hls.loadSource(url);
   hls.attachMedia(video);
@@ -2676,65 +2839,98 @@ function tvRemoveEmbedFrame(state){
   }
   state.overlay.classList.remove("tv-player-embed");
 }
-function tvPlayCandidate(index, statusText){
+function tvPlayCandidate(index, statusText, options = {}){
   const state = tvPlayer;
   if (!state) return;
   const candidate = state.candidates[index];
   if (!candidate){ tvPlayerError("No hay servidores disponibles."); return; }
+  const target = Number.isFinite(Number(options.resumeAt)) ? Math.max(0, Number(options.resumeAt)) : tvResumeTime(state);
+  clearTimeout(state.recoveryTimer);
+  state.recoveryTimer = 0;
+  if (!options.keepRecovery) state.recoveryAttempts = 0;
+  state.resumeAt = target > 0.5 ? target : 0;
+  state.resumeApplied = state.resumeAt <= 0.5;
   state.index = index;
   if (state.pendingId){ try { window.CinenovaVault?.cancelEmbedExtract?.(state.pendingId); } catch(e){} }
   state.pendingId = "";
+  state.pendingResumeAt = 0;
   tvUpdateSwitchLabels();
-  tvSetSpinner(statusText || "Cambiando servidor…");
+  const label = statusText || (state.resumeAt > 0.5 ? "Reanudando…" : "Cambiando servidor…");
+  tvShowBackdrop();
+  tvSetSpinner(label);
   const kind = String(candidate.kind || "").toLowerCase();
   if (kind === "hls" || kind === "mp4"){
     // Igual que la Web: el stream directo (/p/hls, /m/comx, etc.) va primero a
     // Hls.js con la red nativa de Chromium; el proxy local queda únicamente
     // como respaldo automático ante un error de red/CORS.
     const url = absoluteGatewayStreamUrl(candidate.url || candidate.directUrl);
-    if (!url){ tvNextCandidate(); return; }
+    if (!url){ tvNextCandidate(state.resumeAt); return; }
     tvStartVideo(url, kind === "mp4" ? "mp4" : "m3u8", {
-      direct: { url, kind, referer: candidateRefererOf(candidate), origin: candidateOriginOf(candidate) }
+      direct: { url, kind, referer: candidateRefererOf(candidate), origin: candidateOriginOf(candidate) },
+      resumeAt: state.resumeAt,
+      keepRecovery: options.keepRecovery,
+      statusText: label
     });
     return;
   }
   // Embed (Vimeos/VideoApp/VidHide/StreamWish/Filemoon/2embed).
   const embedUrl = directEmbedUrlOf(candidate);
-  if (!embedUrl){ tvNextCandidate(); return; }
+  if (!embedUrl){ tvNextCandidate(state.resumeAt); return; }
   // App nativa (isNativeApp(), TV y celular): NUNCA un <iframe> — el embed
   // roba el foco del D-Pad en TV y en celular abre reproductores externos.
   // Se extrae el stream real en segundo plano (CinenovaVault.extractEmbedStream)
   // y llega ya envuelto en LocalStreamProxy (http://127.0.0.1:...) para
   // reproducirlo en #tvPlayerVideo con Hls.js; si la extracción falla, salta al
   // siguiente servidor automáticamente (__onCinenovaEmbedFailed → tvNextCandidate).
-  if (isNativeApp()){ tvStartEmbedExtraction(candidate, embedUrl); return; }
+  if (isNativeApp()){ tvStartEmbedExtraction(candidate, embedUrl, state.resumeAt, label); return; }
   // Vía no nativa (inalcanzable: este reproductor solo se abre en la app):
   // sin iframes jamás — se salta al siguiente servidor.
-  tvNextCandidate();
+  tvNextCandidate(state.resumeAt);
 }
 
 /** TV: extracción silenciosa del embed con el extractor nativo de Java. El
  *  stream resuelto (ya en LocalStreamProxy) se reproduce en #tvPlayerVideo;
  *  un fallo o timeout avanza al siguiente servidor sin iframes. */
-function tvStartEmbedExtraction(candidate, embedUrl){
+function tvStartEmbedExtraction(candidate, embedUrl, resumeAt, statusText){
   const state = tvPlayer;
   if (!state) return;
+  clearTimeout(state.seekSpinnerTimer);
+  state.seekSpinnerTimer = 0;
+  tvDestroyHlsOf(state);
+  try { state.video.pause(); } catch(e){}
+  const target = Number.isFinite(Number(resumeAt)) ? Math.max(0, Number(resumeAt)) : tvResumeTime(state);
+  state.pendingResumeAt = target > 0.5 ? target : 0;
   const requestId = "tv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   state.pendingId = requestId;
   tvShowBackdrop();
-  tvSetSpinner("Cargando película…");
+  tvSetSpinner(statusText || (state.pendingResumeAt > 0.5 ? "Reanudando…" : "Cargando película…"));
   try {
     if (typeof window.CinenovaVault?.extractEmbedStream !== "function") throw new Error("extractor nativo no disponible");
     window.CinenovaVault.extractEmbedStream(requestId, embedUrl,
       candidateRefererOf(candidate) || "https://novapelis.com/");
   } catch(e){
     state.pendingId = "";
-    tvNextCandidate();
+    tvNextCandidate(state.pendingResumeAt);
   }
 }
 
 function wireTvPlayerUi(parts){
   const { overlay, video } = parts;
+  const viewportState = tvPlayer;
+  if (viewportState){
+    viewportState.viewportResizeHandler = () => {
+      const live = tvPlayer;
+      if (!live || live.video !== video) return;
+      syncTvVideoViewport(video);
+    };
+    viewportState.viewportVisibilityHandler = () => {
+      const live = tvPlayer;
+      if (!live || live.video !== video || document.hidden) return;
+      syncTvVideoViewport(video);
+    };
+    window.addEventListener("resize", viewportState.viewportResizeHandler);
+    document.addEventListener("visibilitychange", viewportState.viewportVisibilityHandler);
+  }
   $("#tvPlExit", overlay).addEventListener("click", () => closeTvPlayer());
   $("#tvPlLang", overlay).addEventListener("click", () => tvCycleLanguage());
   $("#tvPlServer", overlay).addEventListener("click", () => tvToggleServerMenu());
@@ -2747,7 +2943,9 @@ function wireTvPlayerUi(parts){
     tvCancelPendingSeek(state);
     const duration = Number(video.duration);
     if (isFinite(duration) && duration > 0){
-      try { video.currentTime = (Number(seek.value) / 1000) * duration; } catch(e){}
+      const target = (Number(seek.value) / 1000) * duration;
+      state.lastKnownTime = target;
+      try { video.currentTime = target; } catch(e){}
     }
   });
   seek.addEventListener("change", () => {
@@ -2758,9 +2956,14 @@ function wireTvPlayerUi(parts){
   });
   video.addEventListener("loadedmetadata", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
+    tvApplyPendingResume(tvPlayer, video);
     syncTvVideoViewport(video);
     tvRefreshCcButton();
     tvUpdateTime();
+  });
+  video.addEventListener("loadeddata", () => {
+    if (!tvPlayer || tvPlayer.video !== video) return;
+    syncTvVideoViewport(video);
   });
   // El evento "resize" del video salta cuando cambia la resolución del stream.
   video.addEventListener("resize", () => {
@@ -2768,9 +2971,20 @@ function wireTvPlayerUi(parts){
     syncTvVideoViewport(video);
   });
   video.addEventListener("timeupdate", () => {
-    if (!tvPlayer || tvPlayer.video !== video) return;
+    const state = tvPlayer;
+    if (!state || state.video !== video) return;
+    if (video.currentTime > 0.25) state.lastKnownTime = video.currentTime;
+    // Tras 8 s de reproducción estable, renovar el presupuesto de reintentos
+    // en el mismo servidor.
+    if (state.recoveryAttempts && !video.paused && video.currentTime > 0.05
+      && Date.now() - (state.lastRecoveryAt || 0) > 8000) state.recoveryAttempts = 0;
     tvUpdateTime();
-    if (!video.paused && video.currentTime > 0.05) tvDismissBackdrop();
+    if (!video.paused && video.currentTime > 0.05 && tvAtResumeTarget(state, video)){
+      clearTimeout(state.seekSpinnerTimer);
+      state.seekSpinnerTimer = 0;
+      if (!state.error) tvHideSpinner();
+      tvDismissBackdrop();
+    }
   });
   video.addEventListener("durationchange", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
   // Spinner de salto largo: solo si el video queda seeking/waiting > 350 ms.
@@ -2781,12 +2995,13 @@ function wireTvPlayerUi(parts){
     state.seekSpinnerTimer = setTimeout(() => {
       const live = tvPlayer;
       if (!live || live.video !== video || live.error) return;
-      if (live.video.seeking || live.video.readyState < 3) tvSetSpinner("Cargando…");
+      if (live.video.seeking || live.video.readyState < 3){ tvShowBackdrop(); tvSetSpinner("Cargando…"); }
     }, 350);
   };
   const dismissSeekSpinner = () => {
     const state = tvPlayer;
     if (!state || state.video !== video) return;
+    if (!tvAtResumeTarget(state, video)) return;
     clearTimeout(state.seekSpinnerTimer);
     state.seekSpinnerTimer = 0;
     if (!state.error) tvHideSpinner();
@@ -2798,11 +3013,12 @@ function wireTvPlayerUi(parts){
   video.addEventListener("seeked", dismissSeekSpinner);
   video.addEventListener("canplay", () => { dismissSeekSpinner(); });
   video.addEventListener("playing", () => {
-    if (!tvPlayer || tvPlayer.video !== video) return;
+    const state = tvPlayer;
+    if (!state || state.video !== video) return;
     syncTvVideoViewport(video);
     dismissSeekSpinner();
     tvUpdateTime();
-    if (video.currentTime > 0.05) tvDismissBackdrop();
+    if (video.currentTime > 0.05 && tvAtResumeTarget(state, video)) tvDismissBackdrop();
     tvShowBottomBar(3000);
   });
   video.addEventListener("pause", () => {
@@ -2812,6 +3028,7 @@ function wireTvPlayerUi(parts){
   });
   video.addEventListener("ended", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
+    tvPlayer.lastKnownTime = 0;
     tvUpdateTime();
     tvShowTopBar("exit");
   });
@@ -2819,8 +3036,10 @@ function wireTvPlayerUi(parts){
     const state = tvPlayer;
     if (!state || state.video !== video || state.mount !== tvPlayerMountSeq) return;
     if (state.error) return;
-    // Error de red/CORS en la carga directa (MP4/<video>): respaldo con el proxy local.
-    if (tvRetryViaProxy(state, state.direct?.kind === "mp4" ? "mp4" : "m3u8")) return;
+    // Hls.js: intentar recuperar en el mismo servidor antes de cambiar.
+    if (state.hls && tvRecoverCurrentServer(state, state.hls, { type: "mediaError", details: "videoElementError", fatal: true })) return;
+    // MP4/<video> directo: respaldo con el proxy local (mismo servidor).
+    if (tvRetryViaProxy(state, state.direct?.kind === "mp4" ? "mp4" : "m3u8", { keepRecovery: true })) return;
     tvNextCandidate();
   });
   // Toque en pantalla: en celular alterna las barras; en TV Enter = play/pausa.
@@ -2853,8 +3072,10 @@ function wireTvPlayerUi(parts){
   // Re-alineación automática tras saltos: al completarse un salto, recargar el
   // stream desde el timestamp actual para que audio y video vuelvan a casar.
   video.addEventListener("seeked", () => {
-    if (!tvPlayer || tvPlayer.video !== video) return;
-    if (tvPlayer.hls) tvResyncStream(false);
+    const state = tvPlayer;
+    if (!state || state.video !== video) return;
+    if (video.currentTime > 0.05 && tvAtResumeTarget(state, video)) tvDismissBackdrop();
+    if (state.hls) tvResyncStream(false);
   });
 }
 
@@ -2892,6 +3113,7 @@ async function openTvPlayerOverlay(opts){
     opts,
     overlay: parts.overlay,
     video: parts.video,
+    poster: parts.poster,
     spinner: parts.spinner,
     topBar: parts.topBar,
     menu: parts.menu,
@@ -2905,8 +3127,19 @@ async function openTvPlayerOverlay(opts){
     bottomTimer: 0,
     seekCommitTimer: 0,
     seekSpinnerTimer: 0,
+    viewportTimer: 0,
+    viewportResizeHandler: null,
+    viewportVisibilityHandler: null,
+    recoveryTimer: 0,
     pendingSeekActive: false,
     pendingSeekTime: 0,
+    pendingResumeAt: 0,
+    lastKnownTime: 0,
+    resumeAt: 0,
+    resumeApplied: true,
+    recoveryAttempts: 0,
+    lastRecoveryAt: 0,
+    currentStream: null,
     stallRecoveryAt: 0,
     resyncAt: 0,
     avDrift: 0,
@@ -2968,6 +3201,10 @@ function closeTvPlayer(){
   clearTimeout(state.bottomTimer);
   clearTimeout(state.seekCommitTimer);
   clearTimeout(state.seekSpinnerTimer);
+  clearTimeout(state.recoveryTimer);
+  clearTimeout(state.viewportTimer);
+  if (state.viewportResizeHandler) window.removeEventListener("resize", state.viewportResizeHandler);
+  if (state.viewportVisibilityHandler) document.removeEventListener("visibilitychange", state.viewportVisibilityHandler);
   state.overlay.remove();
   document.body.classList.remove("player-open");
   window.CinenovaTvRemote?.setPlayerFullscreen(false);

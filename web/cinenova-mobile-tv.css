@@ -1008,10 +1008,25 @@ body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerEdgeTop { pointer-ev
 .tv-pl-next-episode { position:absolute; right:28px; bottom:108px; z-index:280; min-height:46px; padding:10px 18px; border:1px solid rgba(229,9,20,.7); border-radius:999px; background:rgba(229,9,20,.92); color:#fff; font-size:14px; font-weight:800; box-shadow:0 10px 26px rgba(0,0,0,.45); backdrop-filter:blur(8px); }
 .tv-pl-next-episode[hidden] { display:none!important; }
 .tv-pl-next-episode:focus,.tv-pl-next-episode:focus-visible { outline:3px solid #fff; outline-offset:3px; box-shadow:0 0 0 5px rgba(229,9,20,.45); }
+/* Capa de imagen de carga por encima del <video>: evita que la superficie
+   nativa del video tape el fondo del overlay en Android WebView. */
+#tvPlayerPoster {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: cover;
+}
+#tvPlayerPoster[hidden] { display: none !important; }
 #tvPlayerVideo {
   position: absolute !important;
-  inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
-  width: 100% !important; height: 100% !important;
+  top: calc(var(--tv-video-nudge, 0px) / 2) !important;
+  left: calc(var(--tv-video-nudge, 0px) / 2) !important;
+  right: 0 !important; bottom: 0 !important;
+  width: calc(100% - var(--tv-video-nudge, 0px)) !important;
+  height: calc(100% - var(--tv-video-nudge, 0px)) !important;
   max-width: 100% !important; max-height: 100% !important;
   min-width: 0 !important; min-height: 0 !important;
   margin: 0 !important; padding: 0 !important; border: 0 !important;

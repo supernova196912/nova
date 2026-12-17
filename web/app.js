@@ -2048,6 +2048,7 @@ function buildTvPlayerOverlay(title){
     <button type="button" id="tvPlExit">← Salir</button>
     <div id="tvPlTitle"></div>
     <button type="button" id="tvPlLang">Idioma: LAT</button>
+    <button type="button" id="tvPlAudio" hidden>Audio: Auto ▾</button>
     <button type="button" id="tvPlServer" aria-haspopup="menu" aria-expanded="false">Servidor: Cargando... (0/0) ▾</button>`;
   const menu = document.createElement("div");
   menu.id = "tvPlServerMenu";
@@ -2072,15 +2073,12 @@ function buildTvPlayerOverlay(title){
       <button type="button" id="tvPlResync" aria-label="Resincronizar audio y video en el segundo actual" hidden>Resincronizar</button>
       <button type="button" id="tvPlCc" aria-label="Subtítulos" hidden>CC</button>
     </div>`;
-  const skipIntro = document.createElement("button");
-  skipIntro.id = "tvPlSkipIntro"; skipIntro.type = "button"; skipIntro.className = "tv-pl-skip-intro";
-  skipIntro.textContent = "Saltar intro"; skipIntro.hidden = true;
   const nextEpisode = document.createElement("button");
   nextEpisode.id = "tvPlNextEpisode"; nextEpisode.type = "button"; nextEpisode.className = "tv-pl-next-episode";
   nextEpisode.textContent = "Siguiente capítulo"; nextEpisode.hidden = true;
   $("#tvPlTitle", topBar).textContent = String(title || "");
-  overlay.append(video, spinner, edgeTop, topBar, menu, bottomBar, skipIntro, nextEpisode);
-  return { overlay, video, spinner, edgeTop, topBar, menu, bottomBar, skipIntro, nextEpisode };
+  overlay.append(video, spinner, edgeTop, topBar, menu, bottomBar, nextEpisode);
+  return { overlay, video, spinner, edgeTop, topBar, menu, bottomBar, nextEpisode };
 }
 
 /** Fuerza al compositor de Android WebView a recalcular el encuadre exacto del
@@ -2089,13 +2087,18 @@ function buildTvPlayerOverlay(title){
 function syncTvVideoViewport(video){
   if (!tvPlayer || tvPlayer.video !== video) return;
   try {
-    video.style.width = "100vw";
-    video.style.height = "100vh";
-    requestAnimationFrame(() => {
-      if (!tvPlayer || tvPlayer.video !== video) return;
-      video.style.width = "100%";
-      video.style.height = "100%";
-    });
+    // El encuadre lo define el CSS (absolute inset:0 + object-fit:contain). Se
+    // limpian estilos inline que Android WebView deja al cambiar resolución y
+    // que provocaban el video agrandado/recortado a un cuarto de pantalla.
+    video.style.removeProperty("width");
+    video.style.removeProperty("height");
+    video.style.removeProperty("transform");
+    video.style.removeProperty("zoom");
+    video.style.width = "100%";
+    video.style.height = "100%";
+    video.style.maxWidth = "100%";
+    video.style.maxHeight = "100%";
+    video.style.objectFit = "contain";
   } catch(e){}
 }
 
@@ -2143,11 +2146,6 @@ function tvUpdatePlaybackButtons(state, video){
   const isSeries = state.opts?.type === "tv";
   const time = Number(video.currentTime) || 0;
   const duration = Number(video.duration);
-  const skip = state.skipIntro;
-  if (skip){
-    const showSkip = isSeries && !state.skipDismissed && !video.ended && time >= 10 && time <= 150;
-    if (skip.hidden === showSkip) skip.hidden = !showSkip;
-  }
   const next = state.nextEpisode;
   if (next){
     const nearEnd = (isFinite(duration) && duration > 180 && duration - time <= 75) || video.ended;
@@ -2156,19 +2154,6 @@ function tvUpdatePlaybackButtons(state, video){
     if (showNext && target) next.textContent = `▶ Siguiente capítulo · T${target.season} E${target.episode}`;
     if (next.hidden === showNext) next.hidden = !showNext;
   }
-}
-function tvSkipIntro(){
-  const state = tvPlayer;
-  if (!state || !state.video) return;
-  const video = state.video;
-  const duration = Number(video.duration);
-  let target = (Number(video.currentTime) || 0) + 85;
-  if (isFinite(duration) && duration > 0) target = Math.min(duration - 5, target);
-  try { video.currentTime = Math.max(0, target); } catch(e){}
-  state.skipDismissed = true;
-  if (state.skipIntro) state.skipIntro.hidden = true;
-  tvUpdateTime();
-  tvShowBottomBar(3000);
 }
 function tvPlayNextEpisode(){
   const state = tvPlayer;
@@ -2291,6 +2276,7 @@ function tvUpdateSwitchLabels(){
   if (!state) return;
   const langBtn = $("#tvPlLang");
   if (langBtn) langBtn.textContent = "Idioma: " + (state.lang === "ALL" ? "Todos" : (state.lang || "LAT"));
+  tvUpdateAudioButton(state);
   const serverBtn = $("#tvPlServer");
   if (!serverBtn) return;
   if (!state.candidates.length){ serverBtn.textContent = "Servidor: Cargando... (0/0) ▾"; return; }
@@ -2298,6 +2284,33 @@ function tvUpdateSwitchLabels(){
   const base = current ? String(current.server || current.label || current.provider || "Servidor") : "Servidor";
   const lang = current?.language ? ` · ${current.language}` : "";
   serverBtn.textContent = `Servidor: ${base}${lang} (${state.index + 1}/${state.candidates.length}) ▾`;
+}
+
+function tvUpdateAudioButton(state = tvPlayer){
+  const btn = $("#tvPlAudio");
+  if (!btn) return;
+  const hls = state?.hls;
+  const tracks = Array.isArray(hls?.audioTracks) ? hls.audioTracks : [];
+  if (!hls || tracks.length <= 1){ btn.hidden = true; return; }
+  const current = Number(hls.audioTrack);
+  const idx = current >= 0 && current < tracks.length ? current : 0;
+  const track = tracks[idx];
+  const label = String(track?.name || track?.lang || `Audio ${idx + 1}`).trim() || `Audio ${idx + 1}`;
+  btn.hidden = false;
+  btn.textContent = `Audio: ${label} ▾`;
+  btn.setAttribute("aria-label", `Pista de audio: ${label}. Toca para cambiar`);
+}
+
+function tvCycleAudioTrack(){
+  const state = tvPlayer;
+  const hls = state?.hls;
+  const tracks = Array.isArray(hls?.audioTracks) ? hls.audioTracks : [];
+  if (!hls || tracks.length <= 1) return;
+  const current = Number(hls.audioTrack);
+  const next = ((current >= 0 && current < tracks.length ? current : 0) + 1) % tracks.length;
+  try { hls.audioTrack = next; } catch(e){ return; }
+  tvUpdateAudioButton(state);
+  tvShowTopBar("server");
 }
 
 function tvCycleLanguage(){
@@ -2381,7 +2394,7 @@ function tvSelectServer(candidate){
 function tvMoveTopBarFocus(direction){
   const state = tvPlayer;
   if (!state) return;
-  const list = [$("#tvPlExit"), $("#tvPlLang"), $("#tvPlServer")].filter(el => el);
+  const list = [$("#tvPlExit"), $("#tvPlLang"), $("#tvPlAudio"), $("#tvPlServer")].filter(el => el && !el.hidden);
   if (!list.length) return;
   const at = list.indexOf(document.activeElement);
   const next = list[at < 0 ? (direction < 0 ? list.length - 1 : 0) : (at + direction + list.length) % list.length];
@@ -2577,12 +2590,18 @@ function tvStartVideo(url, kind, opts = {}){
     startFragPrefetch: true
   });
   state.hls = hls;
+  const audioBtn = $("#tvPlAudio"); if (audioBtn) audioBtn.hidden = true;
   $("#tvPlResync")?.removeAttribute("hidden");
   hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
     if (!tvPlayer || tvPlayer.hls !== hls) return;
+    tvUpdateAudioButton(tvPlayer);
     syncTvVideoViewport(video);
     try { video.play().catch(() => {}); } catch(e){}
   });
+  const audioTracksEvt = window.Hls?.Events?.AUDIO_TRACKS_UPDATED;
+  if (audioTracksEvt) hls.on(audioTracksEvt, () => { if (tvPlayer && tvPlayer.hls === hls) tvUpdateAudioButton(tvPlayer); });
+  const audioSwitchedEvt = window.Hls?.Events?.AUDIO_TRACK_SWITCHED;
+  if (audioSwitchedEvt) hls.on(audioSwitchedEvt, () => { if (tvPlayer && tvPlayer.hls === hls) tvUpdateAudioButton(tvPlayer); });
   hls.on(window.Hls.Events.LEVEL_SWITCHED, () => {
     if (!tvPlayer || tvPlayer.hls !== hls) return;
     syncTvVideoViewport(video);
@@ -2828,8 +2847,8 @@ function wireTvPlayerUi(parts){
     tvResyncStream(true);
     tvShowBottomBar(2500);
   });
-  $("#tvPlSkipIntro", overlay)?.addEventListener("click", () => tvSkipIntro());
   $("#tvPlNextEpisode", overlay)?.addEventListener("click", () => tvPlayNextEpisode());
+  $("#tvPlAudio", overlay)?.addEventListener("click", () => tvCycleAudioTrack());
   // Re-alineación automática tras saltos: al completarse un salto, recargar el
   // stream desde el timestamp actual para que audio y video vuelvan a casar.
   video.addEventListener("seeked", () => {
@@ -2903,9 +2922,7 @@ async function openTvPlayerOverlay(opts){
     direct: null,
     proxied: false,
     backdropUrl: overlayBackdropUrl,
-    skipIntro: parts.skipIntro,
     nextEpisode: parts.nextEpisode,
-    skipDismissed: false,
     nextDismissed: false,
     nextTarget: null
   };
@@ -3051,7 +3068,6 @@ function handleTvPlayerKey(rawKey){
   if (key === "ArrowUp"){ tvShowTopBar("server"); return true; }
   if (enter){
     if (document.activeElement?.id === "tvPlCc"){ tvToggleSubtitles(); return true; }
-    if (document.activeElement?.id === "tvPlSkipIntro"){ tvSkipIntro(); return true; }
     if (document.activeElement?.id === "tvPlNextEpisode"){ tvPlayNextEpisode(); return true; }
     if (document.activeElement?.id === "tvPlResync"){
       tvResyncStream(true);
@@ -3075,8 +3091,8 @@ function handleTvPlayerKey(rawKey){
   }
   if (key === "ArrowDown"){
     tvShowBottomBar(3000);
-    // Ciclo D-Pad: Resincronizar → CC → Siguiente capítulo → Saltar intro.
-    const order = [$("#tvPlResync"), $("#tvPlCc"), $("#tvPlNextEpisode"), $("#tvPlSkipIntro")].filter(el => el && !el.hidden);
+    // Ciclo D-Pad: Resincronizar → CC → Siguiente capítulo.
+    const order = [$("#tvPlResync"), $("#tvPlCc"), $("#tvPlNextEpisode")].filter(el => el && !el.hidden);
     const idx = order.indexOf(document.activeElement);
     const target = order[idx >= 0 ? (idx + 1) % order.length : 0];
     if (target){ try { target.focus({preventScroll:true}); } catch(e){} }

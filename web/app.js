@@ -2781,12 +2781,9 @@ function tvStartVideo(url, kind, opts = {}){
   tvCancelPendingSeek(state);
   clearTimeout(state.seekSpinnerTimer);
   state.seekSpinnerTimer = 0;
-  clearTimeout(state.surfaceResetTimer);
-  state.surfaceResetTimer = 0;
   state.presentingFrame = false;
   state.surfaceResetNeeded = false;
   state.frameWaitToken = (state.frameWaitToken || 0) + 1;
-  try { video.classList.remove("tv-video-surface-reset"); } catch(e){}
   try { video.pause(); } catch(e){}
   const fallbackStatus = state.firstPlay
     ? "Cargando película…"
@@ -3023,15 +3020,14 @@ function wireTvPlayerUi(parts){
     if (!tvPlayer || tvPlayer.video !== video) return;
     syncTvVideoViewport(video);
   });
-  // Presentación tras un seek: mientras el póster tapa el video se oculta un
-  // frame para que WebView recree la superficie nativa (evita el video
-  // agrandado) y se espera al primer frame real antes de quitar el póster.
-  const resetSurfaceAndPresent = state => {
+  // Presentación tras un seek: mantiene el póster hasta que el video tenga un
+  // frame real, sin ocultar ni alterar el <video> (display:none en Android
+  // WebView puede dejar la superficie sin imagen).
+  const presentFrameAfterSeek = state => {
     if (!state || state.video !== video || state.error || state.presentingFrame) return;
     state.presentingFrame = true;
     clearTimeout(state.seekSpinnerTimer);
     state.seekSpinnerTimer = 0;
-    clearTimeout(state.surfaceResetTimer);
     const finish = () => {
       if (tvPlayer !== state || state.video !== video || state.error){
         state.presentingFrame = false;
@@ -3043,65 +3039,35 @@ function wireTvPlayerUi(parts){
       if (video.currentTime > 0.05 || video.readyState >= 2) tvDismissBackdrop();
       tvUpdateTime();
     };
-    const afterShown = () => {
-      if (tvPlayer !== state || state.video !== video || state.error){
-        state.presentingFrame = false;
-        return;
-      }
-      syncTvVideoViewport(video);
-      void video.offsetWidth;
-      const token = ++state.frameWaitToken;
-      let completed = false;
-      let fallbackTimer = 0;
-      let pollTimer = 0;
-      const complete = () => {
-        if (completed) return;
-        completed = true;
-        clearTimeout(fallbackTimer);
-        clearTimeout(pollTimer);
-        if (state.frameWaitToken !== token) return;
-        finish();
-      };
-      fallbackTimer = setTimeout(complete, 1800);
-      if (typeof video.requestVideoFrameCallback === "function"){
-        try { video.requestVideoFrameCallback(() => complete()); return; } catch(e){}
-      }
-      // Respaldo sin requestVideoFrameCallback: esperar frame disponible.
-      let tries = 0;
-      const poll = () => {
-        if (completed) return;
-        if (tvPlayer !== state || state.video !== video) return;
-        tries += 1;
-        if ((!video.seeking && video.readyState >= 2 && video.videoWidth > 0) || tries >= 30){
-          requestAnimationFrame(() => requestAnimationFrame(complete));
-          return;
-        }
-        pollTimer = setTimeout(poll, 50);
-      };
-      poll();
+    const token = ++state.frameWaitToken;
+    let completed = false;
+    let fallbackTimer = 0;
+    let pollTimer = 0;
+    const complete = () => {
+      if (completed) return;
+      completed = true;
+      clearTimeout(fallbackTimer);
+      clearTimeout(pollTimer);
+      if (state.frameWaitToken !== token) return;
+      finish();
     };
-    state.surfaceResetTimer = setTimeout(() => {
-      state.surfaceResetTimer = 0;
-      if (tvPlayer !== state || state.video !== video || state.error){
-        state.presentingFrame = false;
+    fallbackTimer = setTimeout(complete, 1400);
+    if (typeof video.requestVideoFrameCallback === "function"){
+      try { video.requestVideoFrameCallback(() => complete()); return; } catch(e){}
+    }
+    // Respaldo sin requestVideoFrameCallback: esperar frame disponible.
+    let tries = 0;
+    const poll = () => {
+      if (completed) return;
+      if (tvPlayer !== state || state.video !== video) return;
+      tries += 1;
+      if ((!video.seeking && video.readyState >= 2 && video.videoWidth > 0) || tries >= 30){
+        requestAnimationFrame(() => requestAnimationFrame(complete));
         return;
       }
-      if (state.surfaceResetNeeded){
-        video.classList.add("tv-video-surface-reset");
-        void video.offsetWidth;
-        requestAnimationFrame(() => {
-          if (tvPlayer !== state || state.video !== video || state.error){
-            state.presentingFrame = false;
-            return;
-          }
-          video.classList.remove("tv-video-surface-reset");
-          void video.offsetWidth;
-          afterShown();
-        });
-      } else {
-        afterShown();
-      }
-    }, state.surfaceResetNeeded ? 30 : 0);
+      pollTimer = setTimeout(poll, 50);
+    };
+    poll();
   };
   const presentIfReady = () => {
     const state = tvPlayer;
@@ -3113,7 +3079,7 @@ function wireTvPlayerUi(parts){
     }
     if (!tvAtResumeTarget(state, video)) return;
     if (state.surfaceResetNeeded){
-      resetSurfaceAndPresent(state);
+      presentFrameAfterSeek(state);
       return;
     }
     clearTimeout(state.seekSpinnerTimer);
@@ -3134,7 +3100,7 @@ function wireTvPlayerUi(parts){
     tvUpdateTime();
     if (!state.recovering && !video.paused && video.currentTime > 0.05 && tvAtResumeTarget(state, video)){
       if (state.surfaceResetNeeded && !state.presentingFrame && !video.seeking && video.readyState >= 2){
-        resetSurfaceAndPresent(state);
+        presentFrameAfterSeek(state);
       } else if (!state.surfaceResetNeeded && !state.presentingFrame){
         clearTimeout(state.seekSpinnerTimer);
         state.seekSpinnerTimer = 0;
@@ -3162,10 +3128,7 @@ function wireTvPlayerUi(parts){
     if (!state || state.video !== video) return;
     if (state.presentingFrame){
       state.frameWaitToken = (state.frameWaitToken || 0) + 1;
-      clearTimeout(state.surfaceResetTimer);
-      state.surfaceResetTimer = 0;
       state.presentingFrame = false;
-      video.classList.remove("tv-video-surface-reset");
     }
     state.surfaceResetNeeded = true;
     tvShowBackdrop();
@@ -3285,7 +3248,6 @@ async function openTvPlayerOverlay(opts){
     bottomTimer: 0,
     seekCommitTimer: 0,
     seekSpinnerTimer: 0,
-    surfaceResetTimer: 0,
     presentingFrame: false,
     surfaceResetNeeded: false,
     frameWaitToken: 0,
@@ -3366,7 +3328,6 @@ function closeTvPlayer(){
   clearTimeout(state.seekSpinnerTimer);
   clearTimeout(state.recoveryTimer);
   clearTimeout(state.viewportTimer);
-  clearTimeout(state.surfaceResetTimer);
   state.frameWaitToken = (state.frameWaitToken || 0) + 1;
   if (state.viewportResizeHandler) window.removeEventListener("resize", state.viewportResizeHandler);
   if (state.viewportVisibilityHandler) document.removeEventListener("visibilitychange", state.viewportVisibilityHandler);

@@ -621,11 +621,6 @@ body.tv-mode .player-frame .player-next-ep-btn { right:24px; bottom:28px; }
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 
-.top .num {
-  color: var(--bg);
-  -webkit-text-stroke: 2.5px rgba(229,9,20,0.55);
-  text-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
-}
 .poster { background: linear-gradient(160deg, #141414, #0a0a0a); transition: border-color .2s ease, box-shadow .2s ease; }
 .card:hover .poster, .card:focus-visible .poster { border-color: #e50914; }
 body.tv-mode .hero-thumb:focus-visible,
@@ -668,13 +663,14 @@ body.tv-mode .rwrap > .arr.l, body.native-app .rwrap > .arr.l { left:0 !importan
 body.tv-mode .rwrap > .arr.r, body.native-app .rwrap > .arr.r { right:0 !important; background:linear-gradient(270deg,rgba(10,10,10,.94),rgba(10,10,10,.12)) !important; }
 body.tv-mode .rwrap > .arr:hover, body.native-app .rwrap > .arr:hover { filter:brightness(1.24); }
 body.tv-mode .rwrap > .arr[hidden], body.native-app .rwrap > .arr[hidden] { display:none !important; }
-body.tv-mode .top .card, body.native-app .top .card { display:block !important; flex:0 0 166px !important; width:166px !important; }
+body.tv-mode .top .card, body.native-app .top .card { display:flex !important; flex-direction:column !important; align-items:stretch !important; flex:0 0 172px !important; width:172px !important; }
 body.tv-mode .top .poster, body.native-app .top .poster { width:100% !important; height:auto !important; flex:none !important; }
-body.tv-mode .top .num, body.native-app .top .num {
-  position:absolute; left:8px; bottom:6px; z-index:3; margin:0; font-size:54px; line-height:.8;
-  color:rgba(10,10,10,.75); -webkit-text-stroke:1.5px rgba(255,255,255,.82);
-  text-shadow:0 3px 14px rgba(0,0,0,.8);
+body.tv-mode .top .mc-rank, body.native-app .top .mc-rank {
+  position:absolute; left:8px; bottom:6px; z-index:3; margin:0; font-size:56px; line-height:.82;
+  color:rgba(10,10,10,.78); -webkit-text-stroke:1.5px rgba(255,255,255,.9);
+  text-shadow:0 3px 14px rgba(0,0,0,.85);
 }
+body.tv-mode .tv-category-strip .card .mc-rank{left:5px;bottom:5px;font-size:38px;line-height:.82}
 body.tv-mode .detail-tabs, body.native-app .detail-tabs {
   display:flex !important; flex-wrap:wrap; gap:12px !important; width:max-content; max-width:94%;
   margin:22px 3% 0 !important; padding:8px !important; overflow-x:visible !important;

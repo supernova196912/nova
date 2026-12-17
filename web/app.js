@@ -64,9 +64,9 @@ const KIDS_PIN_KEY = "cinenova-parent-pin";
 const KIDS_MOVIE_GENRES = "16,10751";
 // Series: exclusivamente género Kids (10762), nunca Animación general.
 const KIDS_TV_GENRES = "10762";
-// Drama, Terror, Suspenso, Crimen, Romance y Bélica jamás en contenido infantil.
-const KIDS_EXCLUDED_GENRES = "18,27,53,80,10749,10752";
-const KIDS_TV_EXCLUDED_GENRES = "18,27,53,80,10749,10752,10763,10764,10767";
+// Terror, Suspenso, Crimen, Romance y Bélica jamás en contenido infantil.
+const KIDS_EXCLUDED_GENRES = "27,53,80,10749,10752";
+const KIDS_TV_EXCLUDED_GENRES = "27,53,80,10749,10752,10763,10764,10767";
 let kidsModeEnabled = store.get(KIDS_MODE_KEY, false) === true;
 let currentDetailContext = null;
 let currentEpisodeCount = 1;
@@ -159,8 +159,8 @@ function kidsApiParams(path, params){
     const tvList = /^\/(tv|discover\/tv|trending\/tv|search\/tv)(\/|$)/.test(path);
     out.with_genres = tvList ? KIDS_TV_GENRES : KIDS_MOVIE_GENRES;
     out.without_genres = tvList ? KIDS_TV_EXCLUDED_GENRES : KIDS_EXCLUDED_GENRES;
-    // Películas: certificación US G (máximo PG garantizado de sobra).
-    if (!tvList){ out.certification_country = "US"; out["certification.lte"] = "G"; }
+    // Películas: certificación US máxima PG.
+    if (!tvList){ out.certification_country = "US"; out["certification.lte"] = "PG"; }
   }
   return out;
 }
@@ -841,16 +841,26 @@ const LISTS = {
   "doramas-japoneses": {t:"Doramas japoneses", type:"tv", path:"/discover/tv", p:() => ({with_original_language:"ja", without_genres:16, sort_by:"popularity.desc"}), tabs:["doramas","peliculas-coreanas","doramas-chinos","doramas-japoneses"]},
   "argentinas":        {t:"Cine argentino", type:"movie", path:"/discover/movie", p:() => ({with_origin_country:"AR", sort_by:"popularity.desc"})},
   "latinas":           {t:"Series latinoamericanas", type:"tv", path:"/discover/tv", p:() => ({with_origin_country:"AR|MX|CO|CL|BR", sort_by:"popularity.desc"})},
-  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751|16", without_genres:"18,27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"G", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"18,27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16|10751", without_genres:"18,27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"G", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"18,27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751|16", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16|10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
   "telenovelas":       {t:"Telenovelas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10766, sort_by:"popularity.desc"})},
   "guerra-politica":   {t:"Guerra y política", type:"tv", path:"/discover/tv", p:() => ({with_genres:10768, sort_by:"popularity.desc"})},
   "documentales-series":{t:"Series documentales", type:"tv", path:"/discover/tv", p:() => ({with_genres:99, sort_by:"popularity.desc"})},
 };
 const GENRE_ROWS = [[28,"Acción"],[35,"Comedia"],[27,"Terror"],[10749,"Romance"],[12,"Aventura"],[878,"Ciencia ficción"],[14,"Fantasía"],[53,"Suspenso"],[9648,"Misterio"],[80,"Crimen"],[18,"Drama"],[10751,"Familia"],[16,"Animación"],[99,"Documental"],[36,"Historia"],[10402,"Música"],[10752,"Bélicas"],[37,"Western"]];
 GENRE_ROWS.forEach(([g, n]) => LISTS["genero-" + g] = {t:n, type:"movie", path:"/discover/movie", p:() => ({with_genres:g, sort_by:"popularity.desc", "vote_count.gte":50})});
+
+const KIDS_ROWS = [
+  {id:"kids-animadas", title:"Animadas", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
+  {id:"kids-familia", title:"Familia", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
+  {id:"kids-series", title:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false, sort_by:"popularity.desc"})},
+  {id:"kids-aventuras", title:"Aventuras", type:"movie", path:"/discover/movie", p:() => ({with_genres:"12,10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
+  {id:"kids-comedias", title:"Comedias", type:"movie", path:"/discover/movie", p:() => ({with_genres:"35,10751", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
+  {id:"kids-disney", title:"Disney/Pixar", type:"movie", path:"/discover/movie", p:() => ({with_companies:"2|3", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})},
+  {id:"kids-superheroes", title:"Superhéroes/acción", type:"movie", path:"/discover/movie", p:() => ({with_genres:"28", without_genres:"27,53,80,10749,10752", include_adult:false, certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"})}
+];
 
 const HOME_ROWS = [
   {id:"popular-movies", title:"Películas más vistas", type:"movie", path:"/movie/popular", href:"#/explorar?tipo=pelicula&sort=popular"},
@@ -882,7 +892,7 @@ const HOME_ROW_BY_ID = new Map(HOME_ROWS.map(row => [row.id, row]));
 
 function rowsHTML(rows){
   return rows.map(row => UI.rowHTML ? UI.rowHTML({
-    id:row.id, title:row.title, href:row.href, ranking:Boolean(row.ranking), extended:Boolean(row.extended), count:row.ranking ? 6 : 8
+    id:row.id, title:row.title, href:row.href, ranking:Boolean(row.ranking), extended:Boolean(row.extended), count:row.ranking ? 10 : 8
   }) : `<section class="row" data-row="${row.id}"><div class="rhead"><h2>${esc(row.title)}</h2><a href="${row.href}">Ver todo ›</a></div><div class="rwrap"><div class="scroller">${skel(8)}</div></div></section>`).join("");
 }
 function isChildCatalogItem(item, type = item.media_type){
@@ -892,7 +902,7 @@ function isChildCatalogItem(item, type = item.media_type){
   const genres = item.genre_ids || (item.genres || []).map(g => g.id) || [];
   // Series: exclusivamente Kids (10762); películas: Familia/Animación infantil.
   const allowed = media === "tv" ? [10762] : [16, 10751];
-  return genres.some(id => allowed.includes(id)) && !genres.some(id => [18, 27, 53, 80, 10749, 10752].includes(id));
+  return genres.some(id => allowed.includes(id)) && !genres.some(id => [27, 53, 80, 10749, 10752].includes(id));
 }
 function rowEpisode(item){
   const episode = item?.last_episode_to_air;
@@ -925,7 +935,7 @@ async function fillRow(sec){
     const items = (d.results || [])
       .filter(x => x.poster_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, L.type)))
       .filter(isReleased)
-      .slice(0, 20);
+      .slice(0, L.ranking ? 10 : 20);
     if (!items.length){ sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>'; return; }
     sc.innerHTML = items.map((it, i) => {
       const episode = L.episodeFromItem ? rowEpisode(it) : null;
@@ -1226,7 +1236,7 @@ async function home(){
   app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(rows);
   observeRows(app);
   try{
-    const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {with_genres:"16,10751", without_genres:"18,27,53,80,10749,10752", certification_country:"US", "certification.lte":"G", include_adult:false, sort_by:"popularity.desc"} : {});
+    const d = await api(kidsModeEnabled ? "/discover/movie" : "/trending/all/day", kidsModeEnabled ? {with_genres:"16,10751", without_genres:"27,53,80,10749,10752", certification_country:"US", "certification.lte":"PG", include_adult:false, sort_by:"popularity.desc"} : {});
     if (t !== routeToken) return;
     renderHero(d.results.filter(x => x.backdrop_path && x.media_type !== "person" && isReleased(x) && (!kidsModeEnabled || isChildCatalogItem(x, x.media_type || "movie"))).slice(0, 5));
   }catch(e){
@@ -1401,22 +1411,42 @@ function kidsCatalogPage(){
   document.title = "Infantil — NOVAPELIS";
   setSeo("Infantil — NOVAPELIS", "Películas y series aptas para toda la familia, con clasificación familiar verificada.", "/lista/infantiles");
   const tabs = `<div class="tabs">${L.tabs.map(x => `<a class="chip ${x === "infantiles" ? "on" : ""}" href="#/lista/${x}">${esc(LISTS[x].t)}</a>`).join("")}</div>`;
+  const rowsHTML = KIDS_ROWS.map(row => `<section class="row media-row kids-block kids-row" data-kids-row="${row.id}"><div class="rhead"><h2>${esc(row.title)}</h2></div><div class="rwrap"><div class="scroller">${skel(8)}</div></div></section>`).join("");
   app.innerHTML = `<div class="page catalog-page">
     ${UI.breadcrumbs ? UI.breadcrumbs([{label:"Inicio", href:"#/"},{label:"Infantil"}], {static:isTvMode}) : ""}
-    <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Solo contenido para niños chicos: películas con clasificación G (máximo PG) y series del género infantil verificado.</p></div></div>
+    <div class="catalog-head"><div><h1>Infantil</h1><p class="muted">Solo contenido para niños chicos: películas con clasificación PG o inferior y series del género infantil verificado.</p></div></div>
     ${tabs}
+    ${rowsHTML}
     <section class="block kids-block"><div class="rhead"><h2>Películas</h2><span id="kidsMovieCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsMoviesGrid"></div></section>
     <section class="block kids-block"><div class="rhead"><h2>Series</h2><span id="kidsSeriesCount" class="catalog-count muted">Cargando títulos…</span></div><div class="grid catalog-grid" id="kidsSeriesGrid"></div></section>
   </div>`;
-  // Doble blindaje: filtros del servidor (G/Kids) + descarte local de adultos
-  // y de géneros no infantiles (Drama, Terror, Suspense, Crimen, Romance, Bélica).
-  const safeFilter = x => x.poster_path && x.adult !== true && !(x.genre_ids || []).some(g => [18,27,53,80,10749,10752].includes(g));
+  const token = routeToken;
+  KIDS_ROWS.forEach(async row => {
+    const sec = app.querySelector(`[data-kids-row="${row.id}"]`);
+    if (!sec) return;
+    try{
+      const d = await api(row.path, row.p ? row.p() : {});
+      if (token !== routeToken || !sec.isConnected) return;
+      const raw = d.results || [];
+      if (!raw.length){ sec.remove(); return; }
+      const sc = $(".scroller", sec);
+      const items = raw.filter(x => x.poster_path && x.adult !== true && isReleased(x)).slice(0, 12);
+      if (!items.length){ sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>'; return; }
+      sc.innerHTML = items.map(it => card(it, row.type)).join("");
+      UI.updateRowArrows?.(sec);
+    }catch(e){
+      if (token === routeToken && sec.isConnected){ const sc = $(".scroller", sec); if (sc) sc.innerHTML = '<div class="err">No se pudo cargar esta sección.</div>'; }
+    }
+  });
+  // Doble blindaje: filtros del servidor (PG/Kids) + descarte local de adultos
+  // y de géneros no infantiles (Terror, Suspense, Crimen, Romance, Bélica).
+  const safeFilter = x => x.poster_path && x.adult !== true && !(x.genre_ids || []).some(g => [27,53,80,10749,10752].includes(g));
   infiniteGrid($("#kidsMoviesGrid"), "/discover/movie", {
-    with_genres:"10751|16", without_genres:"18,27,53,80,10749,10752", include_adult:false,
-    certification_country:"US", "certification.lte":"G", sort_by:"popularity.desc"
+    with_genres:"10751|16", without_genres:"27,53,80,10749,10752", include_adult:false,
+    certification_country:"US", "certification.lte":"PG", sort_by:"popularity.desc"
   }, "movie", safeFilter, null, {countSelector:"#kidsMovieCount", syncPage:false});
   infiniteGrid($("#kidsSeriesGrid"), "/discover/tv", {
-    with_genres:"10762", without_genres:"18,27,53,80,10749,10752,10763,10764,10767", include_adult:false,
+    with_genres:"10762", without_genres:"27,53,80,10749,10752,10763,10764,10767", include_adult:false,
     sort_by:"popularity.desc"
   }, "tv", safeFilter, null, {countSelector:"#kidsSeriesCount", syncPage:false});
 }
@@ -1508,9 +1538,9 @@ function isChildApprovedDetail(data,type){
   const genres = (data.genres || []).map(g => g.id);
   // Series: exclusivamente Kids (10762); películas: Familia/Animación infantil.
   const allowed = type === "tv" ? [10762] : [16, 10751];
-  if (!genres.some(id => allowed.includes(id)) || genres.some(id => [18, 27, 53, 80, 10749, 10752].includes(id))) return false;
+  if (!genres.some(id => allowed.includes(id)) || genres.some(id => [27, 53, 80, 10749, 10752].includes(id))) return false;
   const cert = getCert(data, type);
-  return !cert || /^(ATP|G|U|AL|0|TV-Y|TV-Y7|TV-G)$/i.test(cert);
+  return !cert || /^(ATP|G|PG|U|AL|0|TV-Y|TV-Y7|TV-G|TV-PG)$/i.test(cert);
 }
 function providersHTML(p){
   if (!p) return `<p class="muted">No hay información de plataformas para ${esc(REGIONS[REGION] || REGION)}.</p>`;

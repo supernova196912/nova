@@ -164,13 +164,9 @@ section.row{padding:24px 4% 4px}
 .card.person{flex-basis:130px;width:130px;text-align:center}
 .card.sk .poster{animation:pulse 1.3s infinite}
 @keyframes pulse{50%{opacity:.5}}
-.top .card{flex:0 0 220px;width:220px;display:flex;align-items:flex-end}
-.top .num{font-size:150px;font-weight:900;line-height:.78;color:var(--bg);-webkit-text-stroke:3px #8c8c8c;margin-right:-24px;z-index:1;font-family:Arial Black,Arial,sans-serif;flex:none}
-.top .poster{flex:0 0 140px;width:140px}
-.top .card.sk{flex-basis:160px}
-.top .card{display:block;flex:0 0 166px;width:166px;align-items:initial}
-.top .poster{flex:none;width:100%;height:auto}
-.top .num{position:absolute;left:8px;bottom:5px;z-index:3;margin:0;font-size:54px;line-height:.8;color:rgba(10,10,10,.78);-webkit-text-stroke:1.5px rgba(255,255,255,.88);text-shadow:0 3px 14px rgba(0,0,0,.8)}
+.top .card{display:flex;flex-direction:column;align-items:stretch;flex:0 0 172px;width:172px}
+.top .card.sk{flex-basis:172px}
+.top .poster{display:block;flex:none;width:100%;height:auto}
 
 /* PAGES */
 .page{padding:28px 4% 10px}
@@ -362,8 +358,8 @@ body.native-app footer{display:none!important}
 .media-card{display:flex;flex-direction:column;min-width:0}
 .media-card .mc-body{display:flex;flex-direction:column;gap:2px;min-width:0}
 .media-card .poster .mc-score{position:absolute;right:7px;bottom:7px;padding:3px 7px;border-radius:5px;background:rgba(10,10,10,.84);color:var(--gold);font-size:11px;font-weight:800;backdrop-filter:blur(5px)}
-.media-card .mc-rank{position:absolute;left:6px;bottom:4px;z-index:2;font-size:54px;line-height:.8;font-weight:950;color:rgba(10,10,10,.76);-webkit-text-stroke:1.5px rgba(255,255,255,.9);text-shadow:0 3px 14px rgba(0,0,0,.85)}
-.media-card.ranking{flex-basis:172px;width:172px}
+.media-card .mc-rank{position:absolute;left:8px;bottom:6px;z-index:3;display:block;min-width:1.05em;font-size:56px;line-height:.82;font-weight:950;font-family:Arial Black,Arial,sans-serif;font-variant-numeric:tabular-nums;text-align:left;color:rgba(10,10,10,.78);-webkit-text-stroke:1.5px rgba(255,255,255,.9);text-shadow:0 3px 14px rgba(0,0,0,.85);pointer-events:none}
+.media-card.ranking{flex:0 0 172px;width:172px}
 .media-card .mc-badges{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
 .mc-badge{padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.1);color:#e5e5e5;font-size:9.5px;font-weight:800;line-height:1.4;text-transform:uppercase;letter-spacing:.2px}
 .mc-badge.mc-new{background:rgba(22,163,74,.28);color:#86efac}
@@ -372,6 +368,7 @@ body.native-app footer{display:none!important}
 .mc-overview{display:-webkit-box;margin-top:4px;overflow:hidden;color:var(--muted);font-size:11.5px;line-height:1.4;-webkit-box-orient:vertical;-webkit-line-clamp:3}
 .mc-extra{color:var(--muted);font-size:11px}
 .ranking-grid .media-card .poster{box-shadow:12px -2px 0 -6px rgba(10,10,10,.9),16px -2px 0 -7px rgba(255,255,255,.3)}
+.grid .media-card.ranking{flex:initial;width:100%}
 
 /* CATÁLOGO / FILTROS */
 .catalog-page .breadcrumbs{margin-bottom:16px}

@@ -62,13 +62,15 @@ configurePlayerHlsBuffer();
 const app = $("#app");
 const KIDS_MODE_KEY = "cinenova-kids-mode";
 const KIDS_PIN_KEY = "cinenova-parent-pin";
-// Contenido familiar: se excluyen géneros de adultos y animación para adultos.
+// Modo infantil: dibujitos animados, familia y contenido para niños pequeños.
+const KIDS_MOVIE_GENRES = "16|10751";
+const KIDS_TV_GENRES = "16|10751|10762";
 const KIDS_EXCLUDED_GENRES = "27,53,80,10749,10752";
 const KIDS_TV_EXCLUDED_GENRES = "27,53,80,10749,10752,10763,10764,10766,10767,10768";
 const KIDS_MOVIE_EXCLUDED_IDS = [27,53,80,10749,10752];
 const KIDS_TV_EXCLUDED_IDS = [27,53,80,10749,10752,10763,10764,10766,10767,10768];
-const KIDS_MOVIE_CERT_MAX = "PG-13";
-const KIDS_TV_CERT_MAX = "TV-14";
+const KIDS_MOVIE_CERT_MAX = "PG";
+const KIDS_TV_CERT_MAX = "TV-PG";
 let kidsModeEnabled = store.get(KIDS_MODE_KEY, false) === true;
 let currentDetailContext = null;
 let currentEpisodeCount = 1;
@@ -159,6 +161,7 @@ function kidsApiParams(path, params){
   const listPath = /\/discover\/|\/trending\/|\/search\/|\/movie\/(popular|top_rated|now_playing|upcoming)|\/tv\/(popular|top_rated|on_the_air|airing_today)/.test(path);
   if (listPath){
     const tvList = /^\/(tv|discover\/tv|trending\/tv|search\/tv)(\/|$)/.test(path);
+    if (!out.with_genres) out.with_genres = tvList ? KIDS_TV_GENRES : KIDS_MOVIE_GENRES;
     out.without_genres = tvList ? KIDS_TV_EXCLUDED_GENRES : KIDS_EXCLUDED_GENRES;
     out.certification_country = "US";
     out["certification.lte"] = tvList ? KIDS_TV_CERT_MAX : KIDS_MOVIE_CERT_MAX;
@@ -861,10 +864,10 @@ const LISTS = {
   "doramas-japoneses": {t:"Doramas japoneses", type:"tv", path:"/discover/tv", p:() => ({with_original_language:"ja", without_genres:16, sort_by:"popularity.desc"}), tabs:["doramas","peliculas-coreanas","doramas-chinos","doramas-japoneses"]},
   "argentinas":        {t:"Cine argentino", type:"movie", path:"/discover/movie", p:() => ({with_origin_country:"AR", sort_by:"popularity.desc"})},
   "latinas":           {t:"Series latinoamericanas", type:"tv", path:"/discover/tv", p:() => ({with_origin_country:"AR|MX|CO|CL|BR", sort_by:"popularity.desc"})},
-  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles":        {t:"Infantil", type:"movie", path:"/discover/movie", p:() => ({with_genres:KIDS_MOVIE_GENRES, without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-series": {t:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:KIDS_TV_GENRES, without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
   "infantiles-animacion":{t:"Animación familiar", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
-  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"16", without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
+  "infantiles-dibujos":{t:"Dibujos animados", type:"tv", path:"/discover/tv", p:() => ({with_genres:"16|10762", without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"}), tabs:["infantiles","infantiles-series","infantiles-animacion","infantiles-dibujos"]},
   "telenovelas":       {t:"Telenovelas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10766, sort_by:"popularity.desc"})},
   "guerra-politica":   {t:"Guerra y política", type:"tv", path:"/discover/tv", p:() => ({with_genres:10768, sort_by:"popularity.desc"})},
   "documentales-series":{t:"Series documentales", type:"tv", path:"/discover/tv", p:() => ({with_genres:99, sort_by:"popularity.desc"})},
@@ -875,12 +878,13 @@ GENRE_ROWS.forEach(([g, n]) => LISTS["genero-" + g] = {t:n, type:"movie", path:"
 const KIDS_ROWS = [
   {id:"kids-animadas", title:"Animadas", type:"movie", path:"/discover/movie", p:() => ({with_genres:"16", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
   {id:"kids-familia", title:"Familia", type:"movie", path:"/discover/movie", p:() => ({with_genres:"10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
-  {id:"kids-series", title:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"})},
-  {id:"kids-aventuras", title:"Aventuras", type:"movie", path:"/discover/movie", p:() => ({with_genres:"12|10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
-  {id:"kids-comedias", title:"Comedias", type:"movie", path:"/discover/movie", p:() => ({with_genres:"35|10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-series", title:"Series infantiles", type:"tv", path:"/discover/tv", p:() => ({with_genres:KIDS_TV_GENRES, without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-aventuras", title:"Aventuras", type:"movie", path:"/discover/movie", p:() => ({with_genres:"12|16|10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
+  {id:"kids-comedias", title:"Comedias", type:"movie", path:"/discover/movie", p:() => ({with_genres:"35|16|10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
   {id:"kids-disney", title:"Disney/Pixar", type:"movie", path:"/discover/movie", p:() => ({with_companies:"2|3", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})},
-  {id:"kids-superheroes", title:"Superhéroes/acción", type:"movie", path:"/discover/movie", p:() => ({with_genres:"28", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})}
+  {id:"kids-superheroes", title:"Superhéroes/acción", type:"movie", path:"/discover/movie", p:() => ({with_genres:"28|16|10751", without_genres:KIDS_EXCLUDED_GENRES, include_adult:false, certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"})}
 ];
+const KIDS_HOME_ROWS = KIDS_ROWS.map(row => ({...row, href:"#/lista/infantiles"}));
 
 const HOME_ROWS = [
   {id:"popular-movies", title:"Películas más vistas", type:"movie", path:"/movie/popular", href:"#/explorar?tipo=pelicula&sort=popular"},
@@ -908,7 +912,7 @@ const HOME_ROWS = [
   {id:"tv-soap", title:"Series de telenovelas", type:"tv", path:"/discover/tv", p:() => ({with_genres:10766, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&genre=soap"},
   {id:"tv-war-politics", title:"Series de guerra y política", type:"tv", path:"/discover/tv", p:() => ({with_genres:10768, sort_by:"popularity.desc"}), href:"#/explorar?tipo=serie&genre=war-politics"}
 ];
-const HOME_ROW_BY_ID = new Map(HOME_ROWS.map(row => [row.id, row]));
+const HOME_ROW_BY_ID = new Map([...HOME_ROWS, ...KIDS_ROWS].map(row => [row.id, row]));
 
 function rowsHTML(rows){
   return rows.map(row => UI.rowHTML ? UI.rowHTML({
@@ -927,7 +931,8 @@ function isChildCatalogItem(item, type = item.media_type){
   const media = type === "tv" || type === "movie" ? type : item.media_type;
   if (media !== "tv" && media !== "movie") return false;
   const genres = item.genre_ids || (item.genres || []).map(g => g.id) || [];
-  return isChildGenres(media, genres);
+  const allowed = media === "tv" ? [16, 10751, 10762] : [16, 10751];
+  return genres.some(id => allowed.includes(id)) && isChildGenres(media, genres);
 }
 function rowEpisode(item){
   const episode = item?.last_episode_to_air;
@@ -1032,7 +1037,7 @@ function infiniteGrid(grid, path, params, type, filter, onFirstPage, options = {
 
 /* ===== PÁGINAS ===== */
 function tvHomeCategories(){
-  const rows = [...personalRows(), ...HOME_ROWS];
+  const rows = [...personalRows(), ...(kidsModeEnabled ? KIDS_HOME_ROWS : HOME_ROWS)];
   return rows.filter(row => row.id !== "mi-lista");
 }
 function tvSetBackdrop(backdrop, poster){
@@ -1261,7 +1266,7 @@ async function home(){
   document.title = "NOVAPELIS — Películas y series";
   setSeo("NOVAPELIS — Películas y series", "Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.", "/");
   if (isTvMode) return tvHome();
-  const rows = [...personalRows(), ...HOME_ROWS];
+  const rows = [...personalRows(), ...(kidsModeEnabled ? KIDS_HOME_ROWS : HOME_ROWS)];
   app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(rows);
   observeRows(app);
   try{
@@ -1472,11 +1477,11 @@ function kidsCatalogPage(){
   const safeMovie = x => x.poster_path && x.adult !== true && isReleased(x) && isChildCatalogItem(x, "movie");
   const safeSeries = x => x.poster_path && x.adult !== true && isReleased(x) && isChildCatalogItem(x, "tv");
   infiniteGrid($("#kidsMoviesGrid"), "/discover/movie", {
-    without_genres:KIDS_EXCLUDED_GENRES, include_adult:false,
+    with_genres:KIDS_MOVIE_GENRES, without_genres:KIDS_EXCLUDED_GENRES, include_adult:false,
     certification_country:"US", "certification.lte":KIDS_MOVIE_CERT_MAX, sort_by:"popularity.desc"
   }, "movie", safeMovie, null, {countSelector:"#kidsMovieCount", syncPage:false});
   infiniteGrid($("#kidsSeriesGrid"), "/discover/tv", {
-    without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false,
+    with_genres:KIDS_TV_GENRES, without_genres:KIDS_TV_EXCLUDED_GENRES, include_adult:false,
     certification_country:"US", "certification.lte":KIDS_TV_CERT_MAX, sort_by:"popularity.desc"
   }, "tv", safeSeries, null, {countSelector:"#kidsSeriesCount", syncPage:false});
 }
@@ -1566,10 +1571,21 @@ function getCert(d, type){
 function isChildApprovedDetail(data,type){
   if (data.adult === true) return false;
   const genres = (data.genres || []).map(g => g.id);
-  if (!isChildGenres(type, genres)) return false;
-  const cert = getCert(data, type).trim();
+  const allowed = type === "tv" ? [16, 10751, 10762] : [16, 10751];
+  if (!genres.some(id => allowed.includes(id)) || !isChildGenres(type, genres)) return false;
+  let cert = "";
+  if (type === "movie"){
+    const us = (data.release_dates?.results || []).find(a => a.iso_3166_1 === "US");
+    cert = String(us?.release_dates?.find(z => z.certification)?.certification || "").trim();
+  } else {
+    const us = (data.content_ratings?.results || []).find(a => a.iso_3166_1 === "US");
+    cert = String(us?.rating || "").trim();
+  }
+  if (!cert) cert = getCert(data, type).trim();
   if (!cert) return true;
-  return !/^(?:R|NC-17|X|18|18\+|MA15\+|R18\+?|TV-MA|TV-18)$/i.test(cert);
+  return type === "tv"
+    ? /^(ATP|G|PG|U|AL|0|TV-Y|TV-Y7|TV-G|TV-PG)$/i.test(cert)
+    : /^(ATP|G|PG|U|AL|0)$/i.test(cert);
 }
 function providersHTML(p){
   if (!p) return `<p class="muted">No hay información de plataformas para ${esc(REGIONS[REGION] || REGION)}.</p>`;

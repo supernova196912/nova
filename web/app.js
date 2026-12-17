@@ -961,7 +961,11 @@ async function fillRow(sec){
       .filter(x => x.poster_path && x.media_type !== "person" && (!kidsModeEnabled || isChildCatalogItem(x, L.type)))
       .filter(isReleased)
       .slice(0, L.ranking ? 10 : 20);
-    if (!items.length){ sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>'; return; }
+    if (!items.length){
+      if (kidsModeEnabled) sec.remove();
+      else sc.innerHTML = '<div class="empty">No hay títulos disponibles.</div>';
+      return;
+    }
     sc.innerHTML = items.map((it, i) => {
       const episode = L.episodeFromItem ? rowEpisode(it) : null;
       return card(it, L.type, { rank:L.ranking ? i + 1 : 0, episode });
@@ -1028,7 +1032,7 @@ function infiniteGrid(grid, path, params, type, filter, onFirstPage, options = {
 
 /* ===== PÁGINAS ===== */
 function tvHomeCategories(){
-  const rows = kidsModeEnabled ? HOME_ROWS.slice(0, 2) : [...personalRows(), ...HOME_ROWS];
+  const rows = [...personalRows(), ...HOME_ROWS];
   return rows.filter(row => row.id !== "mi-lista");
 }
 function tvSetBackdrop(backdrop, poster){
@@ -1257,7 +1261,7 @@ async function home(){
   document.title = "NOVAPELIS — Películas y series";
   setSeo("NOVAPELIS — Películas y series", "Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.", "/");
   if (isTvMode) return tvHome();
-  const rows = kidsModeEnabled ? HOME_ROWS.slice(0, 2) : [...personalRows(), ...HOME_ROWS];
+  const rows = [...personalRows(), ...HOME_ROWS];
   app.innerHTML = `<section class="hero" id="hero"></section>` + rowsHTML(rows);
   observeRows(app);
   try{
@@ -3984,7 +3988,6 @@ function router(){
   if (isTvMode && tvCinematicRoute) setTimeout(() => {
     if (!document.activeElement || document.activeElement === document.body) focusFirstTvContent();
   }, 80);
-  if (kidsModeEnabled && a && !(a === "lista" && (b || "").startsWith("infantiles")) && a !== "buscar" && !["movie","tv","pelicula","serie","inicio"].includes(a)) { location.hash = "#/"; return; }
   if (!a || a === "inicio") return home();
   if (a === "peliculas") return catalogPage("movie", q);
   if (a === "series") return catalogPage("tv", q);

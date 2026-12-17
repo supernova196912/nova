@@ -33,7 +33,6 @@ body.tv-mode.tv-sidebar-collapsed #tvSidebar{width:80px;padding-left:10px;paddin
 body.tv-mode.tv-sidebar-collapsed header{margin-left:80px}
 body.tv-mode.tv-sidebar-collapsed main,body.tv-mode.tv-sidebar-collapsed footer{margin-left:80px}
 .settings-link{margin-top:auto}
-body.kids-mode #tvSidebar .tv-link[data-r]:not([data-r=""]):not([data-r="buscar"]):not([data-r="infantiles"]),body.kids-mode #nav [data-r]:not([data-r=""]):not([data-r="buscar"]):not([data-r="infantiles"]),body.kids-mode .bottom-nav [data-r]:not([data-r=""]):not([data-r="buscar"]):not([data-r="infantiles"]){display:none}
 body.tv-mode .dinner,body.tv-mode .page,body.tv-mode section.row{padding-left:3%;padding-right:3%}
 body.tv-mode .detail-tabs{padding-left:3%;padding-right:3%}
 body.tv-mode .detail-panel{padding-left:3%;padding-right:3%}

@@ -2856,16 +2856,17 @@ function tvStartVideo(url, kind, opts = {}){
     maxBufferHole: 0.35,
     nudgeMaxRetry: 3,
     nudgeOffset: 0.1,
-    maxBufferLength: 60,
-    maxMaxBufferLength: 120,
-    maxBufferSize: 60 * 1000 * 1000,
-    backBufferLength: 15,
+    maxBufferLength: 100,
+    maxMaxBufferLength: 240,
+    maxBufferSize: 96 * 1000 * 1000,
+    backBufferLength: 30,
     manifestLoadingTimeOut: 15000,
     manifestLoadingMaxRetry: 2,
     levelLoadingTimeOut: 15000,
-    fragLoadingMaxRetry: 6,
-    fragLoadingRetryDelay: 800,
+    fragLoadingMaxRetry: 8,
+    fragLoadingRetryDelay: 600,
     fragLoadingTimeOut: 20000,
+    fragLoadingMaxRetryTimeout: 20000,
     startFragPrefetch: true,
     startPosition: state.resumeAt > 0.5 ? state.resumeAt : -1
   });
@@ -3156,6 +3157,10 @@ function wireTvPlayerUi(parts){
   });
   video.addEventListener("durationchange", () => { if (tvPlayer && tvPlayer.video === video) tvUpdateTime(); });
   // Spinner de salto largo: solo si el video queda seeking/waiting > 350 ms.
+  // No se vuelve a mostrar el póster durante un seek en reproducción: en
+  // Android WebView taparlo con una capa opaca mientras carga el nuevo frame
+  // podía dejar audio sin imagen. El póster queda solo para carga inicial,
+  // cambio de servidor o reconexión.
   const armSeekSpinner = () => {
     const state = tvPlayer;
     if (!state || state.video !== video) return;
@@ -3163,7 +3168,7 @@ function wireTvPlayerUi(parts){
     state.seekSpinnerTimer = setTimeout(() => {
       const live = tvPlayer;
       if (!live || live.video !== video || live.error) return;
-      if (live.video.seeking || live.video.readyState < 3){ tvShowBackdrop(); tvSetSpinner("Cargando…"); }
+      if (live.video.seeking || live.video.readyState < 3){ tvSetSpinner("Cargando…"); }
     }, 350);
   };
   // La imagen de fondo se mantiene hasta que el video realmente avanza
@@ -3176,7 +3181,6 @@ function wireTvPlayerUi(parts){
       state.presentingFrame = false;
     }
     state.surfaceResetNeeded = true;
-    tvShowBackdrop();
     armSeekSpinner();
   });
   video.addEventListener("waiting", armSeekSpinner);

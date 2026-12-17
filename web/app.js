@@ -2189,6 +2189,7 @@ function tvUpdateTime(){
     playBtn.textContent = video.paused ? "▶" : "❚❚";
     playBtn.setAttribute("aria-label", video.paused ? "Reproducir" : "Pausar");
   }
+  tvUpdateAudioButton(state);
   tvUpdatePlaybackButtons(state, video);
 }
 

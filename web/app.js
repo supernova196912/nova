@@ -2162,14 +2162,33 @@ function syncTvVideoViewport(video){
   } catch(e){}
 }
 
-/** Elige una variante fija y razonable para TV (máx. 1280×720): evita que el
- *  ABR cambie de resolución en plena reproducción o al hacer seek, que es lo
- *  que dispara el reencuadre defectuoso del video en Android WebView. */
+/** TV de gama baja (pocos núcleos/RAM): perfil liviano para evitar tirones.
+ *  El emulador de Android Studio suele exponer el hardware del PC (8+ núcleos)
+ *  y queda en perfil completo; una TV física suele reportar 4 núcleos o 2 GB. */
+let tvLiteProfileCache = null;
+function tvUseLiteProfile(){
+  if (tvLiteProfileCache !== null) return tvLiteProfileCache;
+  let lite = false;
+  try {
+    const cores = Number(navigator.hardwareConcurrency) || 0;
+    const mem = Number(navigator.deviceMemory) || 0;
+    lite = Boolean(isTvMode) && ((cores > 0 && cores <= 4) || (mem > 0 && mem <= 4));
+  } catch(e){ lite = false; }
+  tvLiteProfileCache = lite;
+  return lite;
+}
+
+/** Elige una variante fija y razonable para TV (perfil completo máx. 1280×720;
+ *  perfil liviano máx. 960×540): evita que el ABR cambie de resolución en plena
+ *  reproducción o al hacer seek, que dispara el reencuadre defectuoso en WebView. */
 function tvPickInitialLevel(hls, video){
   const levels = Array.isArray(hls?.levels) ? hls.levels : [];
   if (!levels.length) return -1;
-  const maxW = Math.min(1280, Math.max(480, Math.round(video?.clientWidth || window.innerWidth || 1280)));
-  const maxH = Math.min(720, Math.max(270, Math.round(video?.clientHeight || window.innerHeight || 720)));
+  const lite = tvUseLiteProfile();
+  const capW = lite ? 960 : 1280;
+  const capH = lite ? 540 : 720;
+  const maxW = Math.min(capW, Math.max(480, Math.round(video?.clientWidth || window.innerWidth || capW)));
+  const maxH = Math.min(capH, Math.max(270, Math.round(video?.clientHeight || window.innerHeight || capH)));
   const info = lv => {
     let w = Number(lv?.width) || 0, h = Number(lv?.height) || 0;
     if ((!w || !h) && lv?.attrs?.RESOLUTION){
@@ -2220,6 +2239,64 @@ function tvDestroyHlsOf(state){
   const hls = state.hls;
   state.hls = null;
   if (hls){ try { hls.destroy(); } catch(e){} }
+}
+
+function tvResetWatchdog(state){
+  if (!state) return;
+  state.watchdogTime = 0;
+  state.watchdogAt = Date.now();
+  state.watchdogStrikes = 0;
+}
+/** Vigilante de congelamientos: si el reloj del video deja de avanzar sin
+ *  error de Hls.js, reintenta carga, recupera MSE y por último reconecta el
+ *  mismo servidor en el segundo actual. */
+function tvStartWatchdog(state){
+  if (!state) return;
+  if (state.watchdogTimer) clearInterval(state.watchdogTimer);
+  tvResetWatchdog(state);
+  state.watchdogTimer = setInterval(() => {
+    const live = tvPlayer;
+    if (!live || live !== state || state.error) return;
+    if (document.hidden){ tvResetWatchdog(state); return; }
+    const video = state.video;
+    const now = Date.now();
+    if (video.paused || video.seeking || state.recovering || state.recoveryTimer){
+      tvResetWatchdog(state);
+      return;
+    }
+    const t = Number(video.currentTime) || 0;
+    if (t <= 0.5){
+      state.watchdogAt = now;
+      state.watchdogTime = t;
+      return;
+    }
+    const moved = Math.abs(t - (Number(state.watchdogTime) || 0)) > 0.05;
+    if (moved){
+      state.watchdogTime = t;
+      state.watchdogAt = now;
+      state.watchdogStrikes = 0;
+      return;
+    }
+    if (now - (state.watchdogAt || now) < 4000) return;
+    const strike = (state.watchdogStrikes || 0) + 1;
+    state.watchdogStrikes = strike;
+    state.watchdogAt = now;
+    if (state.hls){
+      if (strike === 1){
+        try { state.hls.startLoad(t); } catch(e){}
+        try { video.play().catch(() => {}); } catch(e){}
+      } else if (strike === 2){
+        try { state.hls.recoverMediaError?.(); } catch(e){}
+        try { video.play().catch(() => {}); } catch(e){}
+      } else {
+        state.watchdogStrikes = 0;
+        tvRecoverCurrentServer(state, state.hls, { type: "networkError", details: "watchdog", fatal: true });
+      }
+    } else if (strike >= 2){
+      state.watchdogStrikes = 0;
+      tvRecoverCurrentServer(state, null, { type: "networkError", details: "watchdog", fatal: true });
+    }
+  }, 2000);
 }
 
 function tvSetSpinner(text){
@@ -2833,6 +2910,7 @@ function tvStartVideo(url, kind, opts = {}){
   state.surfaceResetNeeded = false;
   state.frameWaitToken = (state.frameWaitToken || 0) + 1;
   state.lastTimeupdateTime = 0;
+  tvResetWatchdog(state);
   try { video.pause(); } catch(e){}
   const fallbackStatus = state.firstPlay
     ? "Cargando película…"
@@ -2853,20 +2931,27 @@ function tvStartVideo(url, kind, opts = {}){
   // Búfer equilibrado y sincronización estricta: huecos/nudges finos evitan
   // que el reloj de video derive del de audio, y stretch/forceKeyFrame
   // alinean las pistas tras discontinuidades del stream.
+  const liteProfile = tvUseLiteProfile();
   const hls = new window.Hls({
     capLevelToPlayerSize: true,
+    enableWorker: true,
     stretchShortVideoTrack: true,
     forceKeyFrameOnDiscontinuity: true,
-    maxBufferHole: 0.35,
+    maxBufferHole: liteProfile ? 0.5 : 0.35,
     nudgeMaxRetry: 3,
     nudgeOffset: 0.1,
-    maxBufferLength: 100,
-    maxMaxBufferLength: 240,
-    maxBufferSize: 96 * 1000 * 1000,
-    backBufferLength: 30,
+    // Perfil liviano: búfer moderado (48 MB) para no presionar RAM/GC en TV;
+    // perfil completo: 100 s / 240 s / 96 MB para aguantar cortes de red.
+    maxBufferLength: liteProfile ? 60 : 100,
+    maxMaxBufferLength: liteProfile ? 150 : 240,
+    maxBufferSize: (liteProfile ? 48 : 96) * 1000 * 1000,
+    backBufferLength: liteProfile ? 15 : 30,
     manifestLoadingTimeOut: 15000,
-    manifestLoadingMaxRetry: 2,
+    manifestLoadingMaxRetry: 3,
+    manifestLoadingRetryDelay: 800,
     levelLoadingTimeOut: 15000,
+    levelLoadingMaxRetry: 4,
+    levelLoadingRetryDelay: 800,
     fragLoadingMaxRetry: 8,
     fragLoadingRetryDelay: 600,
     fragLoadingTimeOut: 20000,
@@ -3337,6 +3422,10 @@ async function openTvPlayerOverlay(opts){
     recoveryAttempts: 0,
     recovering: false,
     lastRecoveryAt: 0,
+    watchdogTimer: 0,
+    watchdogTime: 0,
+    watchdogAt: 0,
+    watchdogStrikes: 0,
     currentStream: null,
     stallRecoveryAt: 0,
     resyncAt: 0,
@@ -3360,6 +3449,7 @@ async function openTvPlayerOverlay(opts){
   };
   tvShowBackdrop();
   wireTvPlayerUi(parts);
+  tvStartWatchdog(tvPlayer);
   if (opts.type === "tv"){
     resolveNextEpisodeTarget(opts.id, Number(opts.season) || 1, Number(opts.episode) || 1).then(target => {
       if (!tvPlayer || tvPlayer.overlay !== parts.overlay) return;
@@ -3401,6 +3491,7 @@ function closeTvPlayer(){
   clearTimeout(state.seekSpinnerTimer);
   clearTimeout(state.recoveryTimer);
   clearTimeout(state.viewportTimer);
+  if (state.watchdogTimer){ clearInterval(state.watchdogTimer); state.watchdogTimer = 0; }
   state.frameWaitToken = (state.frameWaitToken || 0) + 1;
   if (state.viewportResizeHandler) window.removeEventListener("resize", state.viewportResizeHandler);
   if (state.viewportVisibilityHandler) document.removeEventListener("visibilitychange", state.viewportVisibilityHandler);

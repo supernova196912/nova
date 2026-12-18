@@ -1976,7 +1976,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private static final String VAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-    private static final long VAULT_MIN_FREE_BYTES = 2_500_000_000L;
+    private static final long VAULT_MIN_FREE_BYTES = 500_000_000L;
     private static final long VAULT_DAY_MS = 24L * 60 * 60 * 1000;
     private static final int VAULT_NONCE_LENGTH = 12;
 
@@ -2967,7 +2967,12 @@ public class MainActivity extends BridgeActivity {
                     respond(socket, 404, "text/plain", new byte[0], null);
                     return;
                 }
-                String base = urlFor(itemId);
+                String streamBase = urlFor(itemId);
+                // El playlist vive en .../<item>/stream; sus relativas (key/seg/map)
+                // deben colgar de .../<item>/, no de .../<item>/stream/.
+                String base = streamBase.endsWith("/stream")
+                    ? streamBase.substring(0, streamBase.length() - "/stream".length())
+                    : streamBase;
                 StringBuilder playlist = new StringBuilder();
                 for (String raw : new String(cipher.readAll(playlistFile), StandardCharsets.UTF_8).split("\\r?\\n")) {
                     String entry = raw.trim();

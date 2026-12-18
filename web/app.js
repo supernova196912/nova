@@ -31,7 +31,7 @@ let episodeRequestToken = 0;
 // Compuerta de anuncios de prueba en ⬇ Descargar / ↻ Renovar:
 // false = ejecuta la operación directo; true = vuelve a exigir /v1/stream/gate/*.
 const ENABLE_DOWNLOAD_ADS = false;
-const VAULT_MIN_FREE_BYTES = 2500000000;
+const VAULT_MIN_FREE_BYTES = 500000000;
 const GATE_DEVICE_ID_KEY = "cinenova_gate_device_id";
 const RENEW_OFFLINE_MESSAGE = "Conéctate a internet unos segundos para ver 1 anuncio y habilitar la película por 24 horas más";
 let offlineDownloads = [];
@@ -402,12 +402,13 @@ function gateBody(action, item){
   return body;
 }
 function updateDownloadBadge(){
-  const tab = $('[data-r="descargas"]');
-  const badge = tab && $(".download-count", tab);
-  if (!badge) return;
   const count = offlineDownloads.filter(item => ["downloading", "paused", "ready"].includes(item.status)).length;
-  badge.textContent = String(count);
-  badge.hidden = count <= 0;
+  $$('[data-r="descargas"]').forEach(tab => {
+    const badge = $(".download-count", tab);
+    if (!badge) return;
+    badge.textContent = String(count);
+    badge.hidden = count <= 0;
+  });
 }
 function offlineButtonLabel(record){
   if (!record) return "⬇ Descargar";
@@ -451,7 +452,7 @@ async function startOfflineDownload(meta){
   const tmdbId = Number(meta.tmdbId) || 0;
   if (!tmdbId) return toast("No se pudo identificar este título.");
   const storage = vaultJson(vaultCall("getStorageInfo"), {});
-  if ((Number(storage.freeBytes) || 0) < VAULT_MIN_FREE_BYTES) return toast("Espacio insuficiente en el dispositivo (se requieren al menos 2.5 GB libres)");
+  if ((Number(storage.freeBytes) || 0) < VAULT_MIN_FREE_BYTES) return toast("Espacio insuficiente en el dispositivo (se requieren al menos 500 MB libres)");
   const mediaType = meta.mediaType === "tv" ? "tv" : "movie";
   const season = Number(meta.season) || 0;
   const episode = Number(meta.episode) || 0;
@@ -476,7 +477,7 @@ async function startOfflineDownload(meta){
     const result = vaultResult(vaultCall("startDownload", JSON.stringify(payload), downloadUrl));
     if (!result.ok){
       toast(result.reason === "duplicate" ? "Este título ya está en Descargas"
-        : result.reason === "insufficient_storage" ? "Espacio insuficiente en el dispositivo (se requieren al menos 2.5 GB libres)"
+        : result.reason === "insufficient_storage" ? "Espacio insuficiente en el dispositivo (se requieren al menos 500 MB libres)"
         : "No se pudo iniciar la descarga.");
       return false;
     }
@@ -791,6 +792,12 @@ window.addEventListener("cinenova-download-deleted", event => {
   if (!id) return;
   offlineDownloads = offlineDownloads.filter(item => item.itemId !== id);
   updateDownloadBadge(); updateDownloadButtons(); refreshDownloads();
+});
+// Al volver del segundo plano, sincroniza el estado real de las descargas.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !canUseOfflineDownloads()) return;
+  if ((parseHash().parts[0] || "") === "descargas") renderDownloads();
+  else loadOfflineDownloads();
 });
 async function loadGenres(){
   try{
@@ -5473,3 +5480,9 @@ document.addEventListener("click", e => {
   if (canUseOfflineDownloads()) refreshDownloads();
   router();
 })();
+// Shell offline (PWA/WebView): permite abrir Descargas y reproducir lo bajado sin red.
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}

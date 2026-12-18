@@ -548,6 +548,7 @@ body.tv-mode .player-frame .player-next-ep-btn { right:24px; bottom:28px; }
     padding: 8px 14px;
   }
   header > .logo { font-size: 18px; }
+  header > .logo img { height: 30px; }
   header .hright { width: 100%; gap: 8px; }
   .download-app-btn { min-height: 42px; padding: 0 12px; font-size: 12px; }
   .detail-tabs { top: 96px; padding: 0 12px; }

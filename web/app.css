@@ -109,7 +109,7 @@ body.tv-mode button,body.tv-mode a,body.tv-mode select{transition:transform .12s
 
 /* HEADER */
 header{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:24px;padding:12px 4%;background:rgba(10,10,10,.93);backdrop-filter:blur(8px);border-bottom:1px solid rgba(255,255,255,.05)}
-.logo{font-weight:900;font-size:23px;letter-spacing:2px;white-space:nowrap}.logo span{color:var(--accent)}
+.logo{font-weight:900;font-size:23px;letter-spacing:2px;white-space:nowrap;display:inline-flex;align-items:center}.logo span{color:var(--accent)}.logo img{display:block;width:auto;height:38px}
 nav{display:flex;gap:18px;font-size:14.5px;color:var(--muted);overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none}
 nav::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}
 nav::-webkit-scrollbar{display:none}

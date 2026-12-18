@@ -2,7 +2,7 @@
  * interfaz y la página de Descargas abran también sin conexión (necesario para
  * reproducir las descargas offline del celular). Las APIs y el video online no
  * pasan por esta caché. */
-const SHELL_CACHE = "novapelis-shell-v1";
+const SHELL_CACHE = "novapelis-shell-v2";
 const SHELL_FILES = [
   "./",
   "./index.html",
@@ -15,7 +15,12 @@ const SHELL_FILES = [
   "./catalog-data.js",
   "./vendor/hls.min.js",
   "./manifest.json",
-  "./icons/cinenova.svg",
+  "./icons/logo-novapelis.png",
+  "./icons/favicon-16.png",
+  "./icons/favicon-32.png",
+  "./icons/favicon-48.png",
+  "./icons/cinenova-192.png",
+  "./icons/cinenova-512.png",
   "./icons/apple-touch-icon.png"
 ];
 

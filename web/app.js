@@ -2096,6 +2096,8 @@ function buildTvPlayerOverlay(title){
   video.id = "tvPlayerVideo";
   video.playsInline = true;
   video.autoplay = true;
+  video.defaultPlaybackRate = 1;
+  video.playbackRate = 1;
   video.setAttribute("playsinline", "");
   video.setAttribute("webkit-playsinline", "");
   const poster = document.createElement("div");
@@ -2151,9 +2153,14 @@ function buildTvPlayerOverlay(title){
 /** Fuerza al compositor de Android WebView a recalcular el encuadre exacto del
  *  video, evitando que quede desplazado/recortado al iniciar o al cambiar de
  *  resolución del stream (bug del cuarto de pantalla). */
-function syncTvVideoViewport(video){
+function syncTvVideoViewport(video, force){
   const state = tvPlayer;
   if (!state || state.video !== video) return;
+  const vw = Number(video.videoWidth) || 0;
+  const vh = Number(video.videoHeight) || 0;
+  const sig = `${vw}x${vh}@${Number(window.innerWidth) || 0}x${Number(window.innerHeight) || 0}`;
+  if (!force && state.viewportSig === sig) return;
+  state.viewportSig = sig;
   clearTimeout(state.viewportTimer);
   try {
     // El encuadre lo define el CSS (absolute inset + object-fit:contain). Se
@@ -2301,6 +2308,8 @@ function tvResetWatchdog(state){
   state.watchdogTime = 0;
   state.watchdogAt = Date.now();
   state.watchdogStrikes = 0;
+  state.watchdogSeekingSince = 0;
+  state.watchdogSeekingStrikes = 0;
 }
 /** Vigilante de congelamientos: si el reloj del video deja de avanzar sin
  *  error de Hls.js durante 8 s, primero reanuda la carga conservando el búfer;
@@ -2315,11 +2324,29 @@ function tvStartWatchdog(state){
     if (document.hidden){ tvResetWatchdog(state); return; }
     const video = state.video;
     const now = Date.now();
-    if (video.paused || video.seeking || state.recovering || state.recoveryTimer){
+    if (video.paused || state.recovering || state.recoveryTimer){
       tvResetWatchdog(state);
       return;
     }
     const t = Number(video.currentTime) || 0;
+    // Un seek que queda colgado en WebView (seeking eterno) también se destraba.
+    if (video.seeking){
+      if (!state.watchdogSeekingSince) state.watchdogSeekingSince = now;
+      if (now - state.watchdogSeekingSince >= 12000){
+        state.watchdogSeekingSince = now;
+        if ((state.watchdogSeekingStrikes || 0) === 0){
+          state.watchdogSeekingStrikes = 1;
+          if (state.hls){ try { state.hls.startLoad(t); } catch(e){} }
+          try { video.play().catch(() => {}); } catch(e){}
+        } else {
+          state.watchdogSeekingStrikes = 0;
+          tvRecoverCurrentServer(state, state.hls, { type: "networkError", details: "watchdog-seek", fatal: true });
+        }
+      }
+      return;
+    }
+    state.watchdogSeekingSince = 0;
+    state.watchdogSeekingStrikes = 0;
     if (t <= 0.5){
       state.watchdogAt = now;
       state.watchdogTime = t;
@@ -2960,6 +2987,7 @@ function tvStartVideo(url, kind, opts = {}){
   state.surfaceResetNeeded = false;
   state.frameWaitToken = (state.frameWaitToken || 0) + 1;
   state.lastTimeupdateTime = 0;
+  state.viewportSig = "";
   tvResetWatchdog(state);
   try { video.pause(); } catch(e){}
   const fallbackStatus = state.firstPlay
@@ -2987,7 +3015,9 @@ function tvStartVideo(url, kind, opts = {}){
   const hls = new window.Hls({
     capLevelToPlayerSize: true,
     enableWorker: true,
-    stretchShortVideoTrack: true,
+    // stretchShortVideoTrack podía acelerar el video en streams con pistas de
+    // distinta duración (Vimeos): se deja en false para reproducción estable.
+    stretchShortVideoTrack: false,
     forceKeyFrameOnDiscontinuity: true,
     maxBufferHole: minimalProfile ? 0.6 : liteProfile ? 0.5 : 0.35,
     nudgeMaxRetry: 3,
@@ -3165,7 +3195,7 @@ function wireTvPlayerUi(parts){
     viewportState.viewportVisibilityHandler = () => {
       const live = tvPlayer;
       if (!live || live.video !== video || document.hidden) return;
-      syncTvVideoViewport(video);
+      syncTvVideoViewport(video, true);
     };
     window.addEventListener("resize", viewportState.viewportResizeHandler);
     document.addEventListener("visibilitychange", viewportState.viewportVisibilityHandler);
@@ -3197,7 +3227,7 @@ function wireTvPlayerUi(parts){
   video.addEventListener("loadedmetadata", () => {
     if (!tvPlayer || tvPlayer.video !== video) return;
     tvApplyPendingResume(tvPlayer, video);
-    syncTvVideoViewport(video);
+    syncTvVideoViewport(video, true);
     tvRefreshCcButton();
     tvUpdateTime();
   });
@@ -3277,9 +3307,15 @@ function wireTvPlayerUi(parts){
     tvHideSpinner();
     if (video.currentTime > 0.05) tvDismissBackdrop();
   };
+  video.addEventListener("ratechange", () => {
+    const state = tvPlayer;
+    if (!state || state.video !== video) return;
+    try { if (video.playbackRate !== 1) video.playbackRate = 1; } catch(e){}
+  });
   video.addEventListener("timeupdate", () => {
     const state = tvPlayer;
     if (!state || state.video !== video) return;
+    try { if (video.playbackRate !== 1) video.playbackRate = 1; } catch(e){}
     const now = Date.now();
     const t = Number(video.currentTime) || 0;
     const prevT = Number(state.lastTimeupdateTime);
@@ -3465,6 +3501,7 @@ async function openTvPlayerOverlay(opts){
     spinnerShownAt: 0,
     lastTimeupdateTime: 0,
     viewportTimer: 0,
+    viewportSig: "",
     viewportResizeHandler: null,
     viewportVisibilityHandler: null,
     recoveryTimer: 0,
@@ -3481,6 +3518,8 @@ async function openTvPlayerOverlay(opts){
     watchdogTime: 0,
     watchdogAt: 0,
     watchdogStrikes: 0,
+    watchdogSeekingSince: 0,
+    watchdogSeekingStrikes: 0,
     currentStream: null,
     stallRecoveryAt: 0,
     resyncAt: 0,

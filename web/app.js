@@ -2296,8 +2296,8 @@ function tvResetWatchdog(state){
   state.watchdogStrikes = 0;
 }
 /** Vigilante de congelamientos: si el reloj del video deja de avanzar sin
- *  error de Hls.js, reintenta carga, recupera MSE y por último reconecta el
- *  mismo servidor en el segundo actual. */
+ *  error de Hls.js durante 8 s, primero reanuda la carga conservando el búfer;
+ *  solo si sigue trabado otros 8 s reconecta el mismo servidor en el segundo actual. */
 function tvStartWatchdog(state){
   if (!state) return;
   if (state.watchdogTimer) clearInterval(state.watchdogTimer);
@@ -2325,24 +2325,18 @@ function tvStartWatchdog(state){
       state.watchdogStrikes = 0;
       return;
     }
-    if (now - (state.watchdogAt || now) < 4000) return;
+    // En red inestable no conviene destruir el búfer a los pocos segundos:
+    // esperar 8 s y primero solo reanudar la carga en el mismo Hls.js.
+    if (now - (state.watchdogAt || now) < 8000) return;
     const strike = (state.watchdogStrikes || 0) + 1;
     state.watchdogStrikes = strike;
     state.watchdogAt = now;
-    if (state.hls){
-      if (strike === 1){
-        try { state.hls.startLoad(t); } catch(e){}
-        try { video.play().catch(() => {}); } catch(e){}
-      } else if (strike === 2){
-        try { state.hls.recoverMediaError?.(); } catch(e){}
-        try { video.play().catch(() => {}); } catch(e){}
-      } else {
-        state.watchdogStrikes = 0;
-        tvRecoverCurrentServer(state, state.hls, { type: "networkError", details: "watchdog", fatal: true });
-      }
-    } else if (strike >= 2){
+    if (strike === 1){
+      if (state.hls){ try { state.hls.startLoad(t); } catch(e){} }
+      try { video.play().catch(() => {}); } catch(e){}
+    } else {
       state.watchdogStrikes = 0;
-      tvRecoverCurrentServer(state, null, { type: "networkError", details: "watchdog", fatal: true });
+      tvRecoverCurrentServer(state, state.hls, { type: "networkError", details: "watchdog", fatal: true });
     }
   }, 2000);
 }
@@ -2991,21 +2985,24 @@ function tvStartVideo(url, kind, opts = {}){
     maxBufferHole: minimalProfile ? 0.6 : liteProfile ? 0.5 : 0.35,
     nudgeMaxRetry: 3,
     nudgeOffset: 0.1,
-    // Mínima: 40 s / 90 s / 32 MB; Liviana: 60 s / 150 s / 48 MB; Completa: 100 s / 240 s / 96 MB.
-    maxBufferLength: minimalProfile ? 40 : liteProfile ? 60 : 100,
-    maxMaxBufferLength: minimalProfile ? 90 : liteProfile ? 150 : 240,
-    maxBufferSize: (minimalProfile ? 32 : liteProfile ? 48 : 96) * 1000 * 1000,
-    backBufferLength: minimalProfile ? 10 : liteProfile ? 15 : 30,
+    // A más búfer por delante, más aguante ante WiFi inestable. En perfiles
+    // livianos el bitrate es bajo, así que 120 s ocupan pocos MB y no cargan
+    // la RAM de la TV: Mínima 90 s / 240 s / 40 MB; Liviana 120 s / 300 s / 64 MB;
+    // Completa 100 s / 240 s / 96 MB.
+    maxBufferLength: minimalProfile ? 90 : liteProfile ? 120 : 100,
+    maxMaxBufferLength: minimalProfile ? 240 : liteProfile ? 300 : 240,
+    maxBufferSize: (minimalProfile ? 40 : liteProfile ? 64 : 96) * 1000 * 1000,
+    backBufferLength: minimalProfile ? 15 : liteProfile ? 20 : 30,
     manifestLoadingTimeOut: 15000,
-    manifestLoadingMaxRetry: 3,
+    manifestLoadingMaxRetry: 4,
     manifestLoadingRetryDelay: 800,
     levelLoadingTimeOut: 15000,
-    levelLoadingMaxRetry: 4,
+    levelLoadingMaxRetry: 6,
     levelLoadingRetryDelay: 800,
-    fragLoadingMaxRetry: 8,
-    fragLoadingRetryDelay: 600,
-    fragLoadingTimeOut: 20000,
-    fragLoadingMaxRetryTimeout: 20000,
+    fragLoadingMaxRetry: 12,
+    fragLoadingRetryDelay: 800,
+    fragLoadingTimeOut: 25000,
+    fragLoadingMaxRetryTimeout: 30000,
     startFragPrefetch: true,
     startPosition: state.resumeAt > 0.5 ? state.resumeAt : -1
   });

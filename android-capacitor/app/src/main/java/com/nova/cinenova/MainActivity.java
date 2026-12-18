@@ -384,19 +384,29 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    /** Prioridad de descarga por servidor: mp4 directos y vidara/fastream (0)
-     *  bajan limpios de principio a fin sin corte de token ni límite por
-     *  segmento; vidhide/streamwish/filelions/voe (1); vimeos/videoapp y el
-     *  resto (2) pueden vaciar segmentos a mitad de descarga. */
+    /**
+     * Lista de prioridad para DESCARGAS (menor número = se intenta primero):
+     *   0. MP4 directo / Vidara / Fastream: archivo o HLS limpio y reanudable,
+     *      sin tokens cortos ni proxy de segmentos.
+     *   1. StreamWish: HLS muxado (video+AAC) servido directo por su CDN; en
+     *      pruebas descargó 259/259 segmentos sin fallos y no gasta /p/seg.
+     *   2. VidHide / FileLions / Voe: HLS directo o extraíble, buen respaldo.
+     *   3. Vimeos: funciona (segmentos H264+AAC), pero pasa por el proxy del
+     *      gateway y sus tokens/anti-leech son menos estables a mitad de bajada.
+     *   4. VideoApp / Dood / Earnvids y demás embeds: extracción más lenta,
+     *      CAPTCHA/Cloudflare frecuentes; solo como último recurso.
+     */
     private static int downloadPriorityTier(GatewayCandidate candidate) {
-        if (candidate == null) return 2;
+        if (candidate == null) return 4;
         if ("mp4".equals(candidate.kind)) return 0;
         String haystack = ((candidate.label == null ? "" : candidate.label) + " "
             + hostLabel(candidate.url == null ? "" : candidate.url)).toLowerCase(Locale.ROOT);
         if (haystack.contains("vidara") || haystack.contains("fastream")) return 0;
-        if (haystack.contains("vidhide") || haystack.contains("streamwish")
-            || haystack.contains("filelions") || haystack.contains("voe")) return 1;
-        return 2;
+        if (haystack.contains("streamwish")) return 1;
+        if (haystack.contains("vidhide") || haystack.contains("filelions")
+            || haystack.contains("voe")) return 2;
+        if (haystack.contains("vimeos")) return 3;
+        return 4;
     }
 
     /** Prioridad de embeds: Vimeos LAT (0), Vimeos (1), otro LAT (2), resto (3). */

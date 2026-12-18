@@ -2164,9 +2164,9 @@ function syncTvVideoViewport(video){
   } catch(e){}
 }
 
-/** Perfiles de TV: "full" (PC/emulador), "lite" (TV 4 núcleos/4 GB),
- *  "minimal" (TV muy justa: 2 núcleos/2 GB) y override manual guardado en
- *  localStorage desde el botón TV del reproductor. */
+/** Perfiles de TV: "full" (PC/emulador), "lite" (TV de pocos recursos),
+ *  "minimal" (solo override manual para TV muy justa, porque baja bastante la
+ *  resolución) y preferencia guardada en localStorage desde el botón TV. */
 const TV_PROFILE_MODES = ["auto", "minimal", "lite", "full"];
 let tvPlaybackProfileCache = null;
 function tvPlaybackProfileOverride(){
@@ -2186,8 +2186,9 @@ function tvPlaybackProfile(){
     } else if (isTvMode){
       const cores = Number(navigator.hardwareConcurrency) || 0;
       const mem = Number(navigator.deviceMemory) || 0;
-      if ((cores > 0 && cores <= 2) || (mem > 0 && mem <= 2)) profile = "minimal";
-      else if ((cores > 0 && cores <= 4) || (mem > 0 && mem <= 4)) profile = "lite";
+      // Auto nunca baja a Mínima (640×266 se ve pixelado en 1080p): queda en
+      // Liviana para TV de pocos recursos y Mínima solo si se elige a mano.
+      if ((cores > 0 && cores <= 4) || (mem > 0 && mem <= 4)) profile = "lite";
     }
   } catch(e){ profile = "full"; }
   tvPlaybackProfileCache = profile;

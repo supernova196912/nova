@@ -2064,6 +2064,8 @@ window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType) => {
   const state = tvPlayer;
   if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
+  state.extractFallbackUrl = "";
+  state.extractFallbackKey = "";
   const url = String(streamUrl || "").trim();
   const pendingResume = Number(state.pendingResumeAt) || 0;
   state.pendingResumeAt = 0;
@@ -2074,12 +2076,38 @@ window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType) => {
     keepRecovery: false
   });
 };
+// Proveedores IP-locked: si la extracción en el dispositivo falla, se vuelve
+// al mismo servidor por el HLS del gateway (proxy de segmentos) sin cambiar de
+// candidato. Si falla una vez, se recuerda durante la sesión para no repetir.
+const tvDeviceExtractFailures = new Set();
+function tvShouldExtractOnDevice(candidate, gatewayUrl){
+  if (!isNativeApp() || !gatewayUrl) return false;
+  if (String(candidate?.kind || "").toLowerCase() !== "hls") return false;
+  const server = String(candidate?.server || candidate?.label || "").toLowerCase();
+  const key = server.includes("vimeos") ? "vimeos" : server.includes("vidhide") ? "vidhide" : "";
+  if (!key || tvDeviceExtractFailures.has(key)) return false;
+  return Boolean(directEmbedUrlOf(candidate));
+}
 window.__onCinenovaEmbedFailed = requestId => {
   const state = tvPlayer;
   if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
   const pendingResume = Number(state.pendingResumeAt) || 0;
   state.pendingResumeAt = 0;
+  const fallbackUrl = String(state.extractFallbackUrl || "");
+  if (fallbackUrl && !state.extractFallbackTried){
+    state.extractFallbackTried = true;
+    if (state.extractFallbackKey) tvDeviceExtractFailures.add(state.extractFallbackKey);
+    const candidate = state.candidates[state.index];
+    tvStartVideo(fallbackUrl, "m3u8", {
+      direct: { url: fallbackUrl, kind: "hls", referer: candidateRefererOf(candidate), origin: candidateOriginOf(candidate) },
+      resumeAt: pendingResume,
+      statusText: "Reintentando servidor…"
+    });
+    return;
+  }
+  state.extractFallbackUrl = "";
+  state.extractFallbackKey = "";
   tvNextCandidate(pendingResume);
 };
 
@@ -2859,6 +2887,40 @@ function tvRetryViaProxy(state, mountKind, opts = {}){
   });
   return true;
 }
+/** URL `/p/hls` con `d=1` (segmentos directos) a la que se le agrega `seg=1`
+ *  para reintentar el mismo servidor por el proxy de segmentos del gateway. */
+function tvProxySegmentsFallbackUrl(raw){
+  try {
+    const u = new URL(String(raw || ""), location.href);
+    if (!/\/p\/hls\/?$/.test(u.pathname)) return "";
+    if (u.searchParams.get("seg") === "1") return "";
+    if (u.searchParams.get("d") !== "1") return "";
+    u.searchParams.set("seg", "1");
+    return u.toString();
+  } catch(e){ return ""; }
+}
+function tvTryProxySegmentsFallback(state, hls, data){
+  if (!state || state.error || state.segmentProxyFallbackTried) return false;
+  if (!state.currentStream || state.currentStream.kind === "mp4") return false;
+  if (hls && state.hls && state.hls !== hls) return false;
+  const detail = String(data?.details || "");
+  const type = String(data?.type || "");
+  const networkType = type === String(window.Hls?.ErrorTypes?.NETWORK_ERROR || "networkError");
+  const fragIssue = /fragLoad(?:Error|TimeOut)/i.test(detail);
+  if (!fragIssue && !(data?.fatal === true && networkType)) return false;
+  const proxied = tvProxySegmentsFallbackUrl(state.currentStream.url);
+  if (!proxied) return false;
+  state.segmentProxyFallbackTried = true;
+  const target = tvResumeTime(state);
+  tvStartVideo(proxied, state.currentStream.kind, {
+    direct: state.direct,
+    proxied: state.proxied,
+    resumeAt: target,
+    keepRecovery: true,
+    statusText: "Reintentando por gateway…"
+  });
+  return true;
+}
 /** Reinicia el mismo stream/servidor desde el segundo indicado (sin cambiar de candidato). */
 function tvRestartCurrentStream(state, resumeAt, options = {}){
   if (!state || state.error) return false;
@@ -2977,6 +3039,7 @@ function tvStartVideo(url, kind, opts = {}){
   if (!opts.keepRecovery){
     state.recoveryAttempts = 0;
     state.recovering = false;
+    state.segmentProxyFallbackTried = false;
   }
   tvShowBackdrop();
   tvDestroyHlsOf(state);
@@ -3082,6 +3145,9 @@ function tvStartVideo(url, kind, opts = {}){
       }
       return;
     }
+    // Segmentos directos (d=1) que fallan por CORS/hotlink: mismo servidor por
+    // el proxy de segmentos del gateway antes de reintentar o cambiar.
+    if (tvTryProxySegmentsFallback(state, hls, data)) return;
     if (data.fatal !== true) return;
     // Primero recuperar en el mismo servidor; solo si es imposible, cambiar
     // de candidato conservando el segundo actual (ver tvRecoverCurrentServer).
@@ -3116,6 +3182,7 @@ function tvPlayCandidate(index, statusText, options = {}){
   if (!options.keepRecovery){
     state.recoveryAttempts = 0;
     state.recovering = false;
+    state.segmentProxyFallbackTried = false;
   }
   state.resumeAt = target > 0.5 ? target : 0;
   state.resumeApplied = state.resumeAt <= 0.5;
@@ -3128,12 +3195,28 @@ function tvPlayCandidate(index, statusText, options = {}){
   tvShowBackdrop();
   tvSetSpinner(label);
   const kind = String(candidate.kind || "").toLowerCase();
+  state.extractFallbackUrl = "";
+  state.extractFallbackTried = false;
+  state.extractFallbackKey = "";
   if (kind === "hls" || kind === "mp4"){
     // Igual que la Web: el stream directo (/p/hls, /m/comx, etc.) va primero a
     // Hls.js con la red nativa de Chromium; el proxy local queda únicamente
     // como respaldo automático ante un error de red/CORS.
     const url = absoluteGatewayStreamUrl(candidate.url || candidate.directUrl);
     if (!url){ tvNextCandidate(state.resumeAt); return; }
+    // Vimeos/VidHide HLS: en app/TV se intenta extraer el embed en el propio
+    // dispositivo (token atado a la IP del teléfono/TV y LocalStreamProxy),
+    // evitando que el VPS mueva el video. Si falla, vuelve al gateway.
+    if (tvShouldExtractOnDevice(candidate, url)){
+      const embedUrl = directEmbedUrlOf(candidate);
+      if (embedUrl){
+        const server = String(candidate.server || candidate.label || "").toLowerCase();
+        state.extractFallbackUrl = url;
+        state.extractFallbackKey = server.includes("vimeos") ? "vimeos" : "vidhide";
+        tvStartEmbedExtraction(candidate, embedUrl, state.resumeAt, label);
+        return;
+      }
+    }
     tvStartVideo(url, kind === "mp4" ? "mp4" : "m3u8", {
       direct: { url, kind, referer: candidateRefererOf(candidate), origin: candidateOriginOf(candidate) },
       resumeAt: state.resumeAt,
@@ -3513,6 +3596,10 @@ async function openTvPlayerOverlay(opts){
     resumeApplied: true,
     recoveryAttempts: 0,
     recovering: false,
+    segmentProxyFallbackTried: false,
+    extractFallbackUrl: "",
+    extractFallbackTried: false,
+    extractFallbackKey: "",
     lastRecoveryAt: 0,
     watchdogTimer: 0,
     watchdogTime: 0,

@@ -2228,11 +2228,14 @@ function tvSetSpinner(text){
   const label = state.spinner.querySelector("span");
   if (label) label.textContent = text || "Cargando…";
   state.spinner.classList.remove("hidden");
+  state.spinnerShownAt = Date.now();
 }
 
 function tvHideSpinner(){
   const state = tvPlayer;
-  if (state) state.spinner.classList.add("hidden");
+  if (!state) return;
+  state.spinnerShownAt = 0;
+  state.spinner.classList.add("hidden");
 }
 /** Imagen de fondo mientras carga o cambia de servidor. */
 function tvShowBackdrop(){
@@ -2829,6 +2832,7 @@ function tvStartVideo(url, kind, opts = {}){
   state.presentingFrame = false;
   state.surfaceResetNeeded = false;
   state.frameWaitToken = (state.frameWaitToken || 0) + 1;
+  state.lastTimeupdateTime = 0;
   try { video.pause(); } catch(e){}
   const fallbackStatus = state.firstPlay
     ? "Cargando película…"
@@ -3136,16 +3140,34 @@ function wireTvPlayerUi(parts){
   video.addEventListener("timeupdate", () => {
     const state = tvPlayer;
     if (!state || state.video !== video) return;
-    if (video.currentTime > 0.25) state.lastKnownTime = video.currentTime;
+    const now = Date.now();
+    const t = Number(video.currentTime) || 0;
+    const prevT = Number(state.lastTimeupdateTime);
+    const moved = !Number.isFinite(prevT) || Math.abs(t - prevT) > 0.01;
+    state.lastTimeupdateTime = t;
+    const advancing = moved && !video.paused && !video.seeking
+      && video.readyState >= 2 && t > 0.05;
+    if (t > 0.25) state.lastKnownTime = t;
     // Tras 8 s de reproducción estable, renovar el presupuesto de reintentos
     // en el mismo servidor.
-    if (state.recoveryAttempts && !video.paused && video.currentTime > 0.05
-      && Date.now() - (state.lastRecoveryAt || 0) > 8000) state.recoveryAttempts = 0;
-    if (state.recovering && !video.paused && !video.seeking && video.currentTime > 0.05
-      && video.readyState >= 2 && tvAtResumeTarget(state, video)) state.recovering = false;
+    if (state.recoveryAttempts && advancing && now - (state.lastRecoveryAt || 0) > 8000) state.recoveryAttempts = 0;
+    if (state.recovering && advancing && now - (state.lastRecoveryAt || 0) > 1000) state.recovering = false;
+    // Red de seguridad: si el video ya está avanzando de verdad, nunca puede
+    // quedar el spinner/modal de carga tapando la reproducción.
+    if (advancing && !state.error && now - (state.spinnerShownAt || 0) > 220){
+      if (state.surfaceResetNeeded || state.presentingFrame){
+        state.frameWaitToken = (state.frameWaitToken || 0) + 1;
+        state.presentingFrame = false;
+        state.surfaceResetNeeded = false;
+      }
+      clearTimeout(state.seekSpinnerTimer);
+      state.seekSpinnerTimer = 0;
+      tvHideSpinner();
+      tvDismissBackdrop();
+    }
     tvUpdateTime();
-    if (!state.recovering && !video.paused && video.currentTime > 0.05 && tvAtResumeTarget(state, video)){
-      if (state.surfaceResetNeeded && !state.presentingFrame && !video.seeking && video.readyState >= 2){
+    if (!state.recovering && advancing && tvAtResumeTarget(state, video)){
+      if (state.surfaceResetNeeded && !state.presentingFrame){
         presentFrameAfterSeek(state);
       } else if (!state.surfaceResetNeeded && !state.presentingFrame){
         clearTimeout(state.seekSpinnerTimer);
@@ -3300,6 +3322,8 @@ async function openTvPlayerOverlay(opts){
     presentingFrame: false,
     surfaceResetNeeded: false,
     frameWaitToken: 0,
+    spinnerShownAt: 0,
+    lastTimeupdateTime: 0,
     viewportTimer: 0,
     viewportResizeHandler: null,
     viewportVisibilityHandler: null,

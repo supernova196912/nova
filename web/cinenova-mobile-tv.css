@@ -1133,10 +1133,11 @@ body.tv-mode #tvPlayerOverlay.tv-player-backdrop > #tvPlayerEdgeTop { pointer-ev
   }
   body.native-app:not(.tv-mode) .episode-browser-head { gap: 10px !important; margin-bottom: 12px !important; }
   body.native-app:not(.tv-mode) .episode-browser-head h3 { font-size: 18px !important; }
-  body.native-app:not(.tv-mode) .episode-list {
+  body.native-app:not(.tv-mode) .episode-list,
+  body.native-app:not(.tv-mode) .episode-grid {
     display: flex !important;
     flex-direction: column !important;
-    grid-template-columns: none !important;
+    grid-template-columns: 1fr !important;
     gap: 10px !important;
     padding: 6px 0 14px !important;
     overflow: visible !important;

@@ -4199,7 +4199,9 @@ public class MainActivity extends BridgeActivity {
 
         private void acquireWake() {
             if (wakeLock == null) return;
-            try { wakeLock.acquire(10 * 60 * 1000); } catch (Exception ignored) {}
+            // Una descarga HLS larga puede superar 10 min: el wake lock anterior
+            // vencía a los 10 min y, con pantalla apagada, cortaba la descarga.
+            try { wakeLock.acquire(6 * 60 * 60 * 1000L); } catch (Exception ignored) {}
         }
 
         private void releaseWakeIfIdle() {
@@ -4317,9 +4319,9 @@ public class MainActivity extends BridgeActivity {
                         if (reason == null || reason.isEmpty()) reason = "Error de descarga";
                         // HTTP 401/403/410: enlace bloqueado o expirado; la cascada pasa
                         // al siguiente candidato en lugar de martillar la misma URL.
-                        if (!isPermanentHttpFailure(reason) && fullRetries < 2) {
+                        if (!isPermanentHttpFailure(reason) && fullRetries < 3) {
                             fullRetries += 1;
-                            long wait = fullRetries == 1 ? 5000L : 15000L;
+                            long wait = fullRetries == 1 ? 5000L : fullRetries == 2 ? 15000L : 30000L;
                             Log.d("CinenovaVault", "Reintento completo " + fullRetries + " para " + record.itemId + ": " + reason);
                             record.status = "downloading";
                             record.errorReason = "";
@@ -4480,10 +4482,10 @@ public class MainActivity extends BridgeActivity {
             String current = targetUrl;
             for (int hop = 0; hop < 6; hop += 1) {
                 HttpURLConnection link = (HttpURLConnection) new URL(current).openConnection();
-                // Timeouts estrictos: sin ellos una conexión muerta deja la
-                // descarga colgada para siempre en estado "Descargando".
-                link.setConnectTimeout(10000);
-                link.setReadTimeout(12000);
+                // Timeouts amplios para redes móviles lentas pero sin colgar
+                // para siempre una descarga.
+                link.setConnectTimeout(15000);
+                link.setReadTimeout(25000);
                 link.setInstanceFollowRedirects(false);
                 link.setRequestProperty("User-Agent", info.userAgent == null || info.userAgent.isEmpty()
                     ? vaultUserAgent() : info.userAgent);
@@ -4912,8 +4914,8 @@ public class MainActivity extends BridgeActivity {
             final ExecutorService pool = Executors.newFixedThreadPool(threads);
             final SegmentBatch batch = new SegmentBatch(directory, existingCount, totalSegments);
             // Ventana deslizante de hasta `threads` segmentos en vuelo: cada
-            // futuro se espera con future.get en porciones de 500 ms (25 s
-            // estrictos en total) para que ninguno cuelgue la descarga.
+            // futuro se espera con future.get en porciones de 500 ms (90 s
+            // estrictos en total) para redes móviles lentas sin colgar la descarga.
             final Deque<SegmentSlot> window = new ArrayDeque<>();
             int cursor = 0;
             long last = System.currentTimeMillis();
@@ -4936,13 +4938,13 @@ public class MainActivity extends BridgeActivity {
                     }
                     SegmentSlot head = window.peek();
                     boolean completed = false;
-                    for (int slices = 0; slices < 50; slices += 1) {
+                    for (int slices = 0; slices < 180; slices += 1) {
                         try {
                             head.future.get(500L, TimeUnit.MILLISECONDS);
                             completed = true;
                             break;
                         } catch (TimeoutException sliceTimeout) {
-                            // 50 porciones de 500 ms = 25 s estrictos por segmento.
+                            // 180 porciones de 500 ms = 90 s estrictos por segmento.
                         } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                             cancelled = true;
@@ -4969,7 +4971,7 @@ public class MainActivity extends BridgeActivity {
                     window.poll();
                     if (completed || cancelled) continue;
                     if (batch.linkExpired.get() || batch.batchFailure.get() != null) break;
-                    // El segmento superó los 25 s: se cancela el futuro, se cortan
+                    // El segmento superó los 90 s: se cancela el futuro, se cortan
                     // los sockets abiertos en ese instante y se reintenta una vez;
                     // a la segunda, LinkExpiredException renueva la sesión fresca
                     // del mismo proveedor bloqueado sin perder los .ts.cnv.
@@ -4977,14 +4979,14 @@ public class MainActivity extends BridgeActivity {
                     abortActiveLinks();
                     if (head.attempts >= 2) {
                         batch.renewReason.compareAndSet(null,
-                            "Segmento colgado más de 25 s (" + head.name + ")");
+                            "Segmento colgado más de 90 s (" + head.name + ")");
                         batch.linkExpired.set(true);
                         Log.d("CinenovaVault", "Segmento colgado dos veces (" + head.name
                             + "); se renueva la sesión del mismo proveedor");
                         break;
                     }
                     head.attempts += 1;
-                    Log.d("CinenovaVault", "Segmento colgado >25 s (" + head.name
+                    Log.d("CinenovaVault", "Segmento colgado >90 s (" + head.name
                         + "); sockets abortados, reintento " + head.attempts);
                     head.future = pool.submit(() -> runSegmentJob(batch, head));
                     window.push(head);

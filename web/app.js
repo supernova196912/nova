@@ -1876,7 +1876,7 @@ async function episodeView(id, season, episode, slug){
         <a class="season-back" href="${detailHref("tv", d)}?temporada=${season}">Ver todos los episodios de la temporada ${season}</a>
       </div>
     </div>
-    ${UI.breadcrumbs ? `<section class="block episode-other"><h2>Más episodios de la temporada</h2><div class="episode-grid">${episodes.map(e => UI.episodeCard ? UI.episodeCard(e, {seriesId:id, seriesTitle:title, season, currentEpisode:episode, isWatched:(s, n) => isWatched(id, s, n), downloadHTML:null}) : "").join("")}</div></section>` : ""}
+    ${UI.breadcrumbs ? `<section class="block episode-other"><h2>Más episodios de la temporada</h2><div class="episode-grid">${episodes.map(e => UI.episodeCard ? UI.episodeCard(e, {seriesId:id, seriesTitle:title, season, currentEpisode:episode, isWatched:(s, n) => isWatched(id, s, n), downloadHTML:canUseOfflineDownloads() ? ep => offlineDownloadButton({tmdbId:id, mediaType:"tv", season, episode:ep.episode_number, title:`${title} · T${season} E${ep.episode_number} ${ep.name || ""}`.trim(), posterPath:d.poster_path || ""}) : null}) : "").join("")}</div></section>` : ""}
   </article>`;
   if (epOverviewFallback) epOverviewFallback.then(en => {
     if (t !== routeToken || !en?.overview) return;

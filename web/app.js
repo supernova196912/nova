@@ -20,6 +20,7 @@ const VIDEO_GATEWAY_DEFAULT = "https://vg-core.novapelis.workers.dev";
 const GATEWAY_URL_KEY = "cinenova_video_gateway_url";
 const REMOTE_GATEWAY_CONFIG_KEY = "cinenova_remote_config_url";
 const PLAYER_SOURCE_KEY = "cinenova_player_source";
+const TV_PROFILE_KEY = "cinenova_tv_profile";
 let VIDEO_GATEWAY_URL = VIDEO_GATEWAY_DEFAULT;
 let REGION = CONFIG.REGION;
 const GENRES = { movie:{}, tv:{} };
@@ -2106,6 +2107,7 @@ function buildTvPlayerOverlay(title){
     <button type="button" id="tvPlExit">← Salir</button>
     <div id="tvPlTitle"></div>
     <button type="button" id="tvPlLang">Idioma: LAT</button>
+    <button type="button" id="tvPlProfile" hidden>TV: Auto ▾</button>
     <button type="button" id="tvPlAudio" hidden>Audio: Auto ▾</button>
     <button type="button" id="tvPlServer" aria-haspopup="menu" aria-expanded="false">Servidor: Cargando... (0/0) ▾</button>`;
   const menu = document.createElement("div");
@@ -2162,31 +2164,76 @@ function syncTvVideoViewport(video){
   } catch(e){}
 }
 
-/** TV de gama baja (pocos núcleos/RAM): perfil liviano para evitar tirones.
- *  El emulador de Android Studio suele exponer el hardware del PC (8+ núcleos)
- *  y queda en perfil completo; una TV física suele reportar 4 núcleos o 2 GB. */
-let tvLiteProfileCache = null;
-function tvUseLiteProfile(){
-  if (tvLiteProfileCache !== null) return tvLiteProfileCache;
-  let lite = false;
+/** Perfiles de TV: "full" (PC/emulador), "lite" (TV 4 núcleos/4 GB),
+ *  "minimal" (TV muy justa: 2 núcleos/2 GB) y override manual guardado en
+ *  localStorage desde el botón TV del reproductor. */
+const TV_PROFILE_MODES = ["auto", "minimal", "lite", "full"];
+let tvPlaybackProfileCache = null;
+function tvPlaybackProfileOverride(){
+  if (!isTvMode) return "auto";
   try {
-    const cores = Number(navigator.hardwareConcurrency) || 0;
-    const mem = Number(navigator.deviceMemory) || 0;
-    lite = Boolean(isTvMode) && ((cores > 0 && cores <= 4) || (mem > 0 && mem <= 4));
-  } catch(e){ lite = false; }
-  tvLiteProfileCache = lite;
-  return lite;
+    const value = String(store.get(TV_PROFILE_KEY, "auto") || "auto").toLowerCase();
+    return TV_PROFILE_MODES.includes(value) ? value : "auto";
+  } catch(e){ return "auto"; }
+}
+function tvPlaybackProfile(){
+  if (tvPlaybackProfileCache !== null) return tvPlaybackProfileCache;
+  let profile = "full";
+  try {
+    const override = tvPlaybackProfileOverride();
+    if (override !== "auto"){
+      profile = override;
+    } else if (isTvMode){
+      const cores = Number(navigator.hardwareConcurrency) || 0;
+      const mem = Number(navigator.deviceMemory) || 0;
+      if ((cores > 0 && cores <= 2) || (mem > 0 && mem <= 2)) profile = "minimal";
+      else if ((cores > 0 && cores <= 4) || (mem > 0 && mem <= 4)) profile = "lite";
+    }
+  } catch(e){ profile = "full"; }
+  tvPlaybackProfileCache = profile;
+  return profile;
+}
+function tvProfileLabel(mode){
+  if (mode === "minimal") return "TV: Mínima ▾";
+  if (mode === "lite") return "TV: Liviana ▾";
+  if (mode === "full") return "TV: Completa ▾";
+  return "TV: Auto ▾";
+}
+function tvUpdateProfileButton(){
+  const btn = $("#tvPlProfile");
+  if (!btn) return;
+  if (!isTvMode){ btn.hidden = true; return; }
+  const mode = tvPlaybackProfileOverride();
+  btn.hidden = false;
+  btn.textContent = tvProfileLabel(mode);
+  btn.setAttribute("aria-label", `Perfil de reproducción TV: ${tvProfileLabel(mode).replace(" ▾", "")}. Toca para cambiar`);
+}
+function tvCyclePlaybackProfile(){
+  const state = tvPlayer;
+  if (!state) return;
+  const current = TV_PROFILE_MODES.indexOf(tvPlaybackProfileOverride());
+  const nextMode = TV_PROFILE_MODES[(current + 1 + TV_PROFILE_MODES.length) % TV_PROFILE_MODES.length] || "auto";
+  store.set(TV_PROFILE_KEY, nextMode);
+  tvPlaybackProfileCache = null;
+  tvUpdateSwitchLabels();
+  if (state.candidates.length && state.index >= 0){
+    const resume = tvResumeTime(state);
+    tvPlayCandidate(state.index, "Aplicando perfil TV…", { resumeAt: resume });
+  }
+  try { $("#tvPlProfile")?.focus({preventScroll:true}); } catch(e){}
+  tvArmTopBar();
 }
 
 /** Elige una variante fija y razonable para TV (perfil completo máx. 1280×720;
- *  perfil liviano máx. 960×540): evita que el ABR cambie de resolución en plena
- *  reproducción o al hacer seek, que dispara el reencuadre defectuoso en WebView. */
+ *  perfil liviano máx. 960×540; perfil mínimo máx. 720×420): evita que el ABR
+ *  cambie de resolución en plena reproducción o al hacer seek, que dispara el
+ *  reencuadre defectuoso en WebView. */
 function tvPickInitialLevel(hls, video){
   const levels = Array.isArray(hls?.levels) ? hls.levels : [];
   if (!levels.length) return -1;
-  const lite = tvUseLiteProfile();
-  const capW = lite ? 960 : 1280;
-  const capH = lite ? 540 : 720;
+  const profile = tvPlaybackProfile();
+  const capW = profile === "minimal" ? 720 : profile === "lite" ? 960 : 1280;
+  const capH = profile === "minimal" ? 420 : profile === "lite" ? 540 : 720;
   const maxW = Math.min(capW, Math.max(480, Math.round(video?.clientWidth || window.innerWidth || capW)));
   const maxH = Math.min(capH, Math.max(270, Math.round(video?.clientHeight || window.innerHeight || capH)));
   const info = lv => {
@@ -2477,6 +2524,7 @@ function tvUpdateSwitchLabels(){
   if (!state) return;
   const langBtn = $("#tvPlLang");
   if (langBtn) langBtn.textContent = "Idioma: " + (state.lang === "ALL" ? "Todos" : (state.lang || "LAT"));
+  tvUpdateProfileButton();
   tvUpdateAudioButton(state);
   const serverBtn = $("#tvPlServer");
   if (!serverBtn) return;
@@ -2596,7 +2644,7 @@ function tvSelectServer(candidate){
 function tvMoveTopBarFocus(direction){
   const state = tvPlayer;
   if (!state) return;
-  const list = [$("#tvPlExit"), $("#tvPlLang"), $("#tvPlAudio"), $("#tvPlServer")].filter(el => el && !el.hidden);
+  const list = [$("#tvPlExit"), $("#tvPlLang"), $("#tvPlProfile"), $("#tvPlAudio"), $("#tvPlServer")].filter(el => el && !el.hidden);
   if (!list.length) return;
   const at = list.indexOf(document.activeElement);
   const next = list[at < 0 ? (direction < 0 ? list.length - 1 : 0) : (at + direction + list.length) % list.length];
@@ -2931,21 +2979,22 @@ function tvStartVideo(url, kind, opts = {}){
   // Búfer equilibrado y sincronización estricta: huecos/nudges finos evitan
   // que el reloj de video derive del de audio, y stretch/forceKeyFrame
   // alinean las pistas tras discontinuidades del stream.
-  const liteProfile = tvUseLiteProfile();
+  const tvProfile = tvPlaybackProfile();
+  const minimalProfile = tvProfile === "minimal";
+  const liteProfile = tvProfile !== "full";
   const hls = new window.Hls({
     capLevelToPlayerSize: true,
     enableWorker: true,
     stretchShortVideoTrack: true,
     forceKeyFrameOnDiscontinuity: true,
-    maxBufferHole: liteProfile ? 0.5 : 0.35,
+    maxBufferHole: minimalProfile ? 0.6 : liteProfile ? 0.5 : 0.35,
     nudgeMaxRetry: 3,
     nudgeOffset: 0.1,
-    // Perfil liviano: búfer moderado (48 MB) para no presionar RAM/GC en TV;
-    // perfil completo: 100 s / 240 s / 96 MB para aguantar cortes de red.
-    maxBufferLength: liteProfile ? 60 : 100,
-    maxMaxBufferLength: liteProfile ? 150 : 240,
-    maxBufferSize: (liteProfile ? 48 : 96) * 1000 * 1000,
-    backBufferLength: liteProfile ? 15 : 30,
+    // Mínima: 40 s / 90 s / 32 MB; Liviana: 60 s / 150 s / 48 MB; Completa: 100 s / 240 s / 96 MB.
+    maxBufferLength: minimalProfile ? 40 : liteProfile ? 60 : 100,
+    maxMaxBufferLength: minimalProfile ? 90 : liteProfile ? 150 : 240,
+    maxBufferSize: (minimalProfile ? 32 : liteProfile ? 48 : 96) * 1000 * 1000,
+    backBufferLength: minimalProfile ? 10 : liteProfile ? 15 : 30,
     manifestLoadingTimeOut: 15000,
     manifestLoadingMaxRetry: 3,
     manifestLoadingRetryDelay: 800,
@@ -3118,6 +3167,7 @@ function wireTvPlayerUi(parts){
   }
   $("#tvPlExit", overlay).addEventListener("click", () => closeTvPlayer());
   $("#tvPlLang", overlay).addEventListener("click", () => tvCycleLanguage());
+  $("#tvPlProfile", overlay).addEventListener("click", () => tvCyclePlaybackProfile());
   $("#tvPlServer", overlay).addEventListener("click", () => tvToggleServerMenu());
   $("#tvPlCc", overlay).addEventListener("click", () => tvToggleSubtitles());
   const seek = $("#tvPlSeek", overlay);

@@ -33,6 +33,48 @@ let episodeRequestToken = 0;
 const ENABLE_DOWNLOAD_ADS = false;
 const VAULT_MIN_FREE_BYTES = 500000000;
 const GATE_DEVICE_ID_KEY = "cinenova_gate_device_id";
+const ENTITLEMENT_KEY = "cinenova_entitlement";
+let entitlement = store.get(ENTITLEMENT_KEY, null);
+if (!entitlement || typeof entitlement !== "object" || !entitlement.token) entitlement = null;
+function entitlementToken(){
+  if (!entitlement) return "";
+  if (Number(entitlement.expiresAt) > 0 && Date.now() > Number(entitlement.expiresAt)){ entitlement = null; store.remove(ENTITLEMENT_KEY); return ""; }
+  return String(entitlement.token || "");
+}
+function entitlementTier(){ return entitlementToken() ? String(entitlement.tier || "free") : "free"; }
+function isVipEntitlement(){ return entitlementTier() === "vip"; }
+function isAdFreeEntitlement(){ const t = entitlementTier(); return t === "premium" || t === "vip"; }
+async function verifyStoredEntitlement(){
+  const token = entitlementToken(); if (!token) return;
+  try {
+    const base = String(VIDEO_GATEWAY_URL || VIDEO_GATEWAY_DEFAULT).replace(/\/+$/, "");
+    const r = await fetch(base + "/v1/entitlement/verify", { method:"POST", headers:{ "content-type":"application/json", accept:"application/json" }, body: JSON.stringify({ token, deviceId: gateDeviceId() }) });
+    const data = await r.json().catch(() => ({}));
+    if (!data.ok){ entitlement = null; store.remove(ENTITLEMENT_KEY); }
+    else {
+      entitlement = { ...entitlement, tier: data.tier === "vip" ? "vip" : "premium", expiresAt: Number(data.expiresAt) || Number(entitlement.expiresAt) || 0 };
+      store.set(ENTITLEMENT_KEY, entitlement);
+    }
+    updateDeviceMode();
+  } catch(e){}
+}
+async function activateEntitlementCode(rawCode){
+  const code = String(rawCode || "").trim();
+  if (!code) return { ok:false, error:"Ingresá un código." };
+  const base = String(VIDEO_GATEWAY_URL || VIDEO_GATEWAY_DEFAULT).replace(/\/+$/, "");
+  try {
+    const r = await fetch(base + "/v1/entitlement/redeem", { method:"POST", headers:{ "content-type":"application/json", accept:"application/json" }, body: JSON.stringify({ code, deviceId: gateDeviceId() }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok || !data.token){
+      return { ok:false, error: r.status === 401 ? "Código inválido." : (r.status === 503 ? "El acceso premium no está configurado." : (data.error === "invalid_code" ? "Código inválido." : "No se pudo activar el código.")) };
+    }
+    const tier = data.tier === "vip" ? "vip" : "premium";
+    entitlement = { tier, token: String(data.token), expiresAt: Number(data.expiresAt) || 0, deviceId: String(data.deviceId || gateDeviceId()) };
+    store.set(ENTITLEMENT_KEY, entitlement);
+    updateDeviceMode();
+    return { ok:true, tier };
+  } catch(e){ return { ok:false, error:"Sin conexión con el servidor. Intentá de nuevo." }; }
+}
 const RENEW_OFFLINE_MESSAGE = "Conéctate a internet unos segundos para ver 1 anuncio y habilitar la película por 24 horas más";
 let offlineDownloads = [];
 let releaseGateBusy = false;
@@ -133,7 +175,7 @@ function isNativeApp(){
   return Boolean((window.Capacitor && window.Capacitor.isNativePlatform?.())
     || (location.hostname === "localhost" && /Android/i.test(navigator.userAgent || "")));
 }
-function canUseOfflineDownloads(){ return isNativeApp() && !isTvMode && Boolean(window.CinenovaVault?.isMobileDownloadsSupported?.()); }
+function canUseOfflineDownloads(){ return isNativeApp() && !isTvMode && isVipEntitlement() && Boolean(window.CinenovaVault?.isMobileDownloadsSupported?.()); }
 function updateDeviceMode(){
   const ua = navigator.userAgent || "";
   const nativeApp = isNativeApp();
@@ -247,6 +289,9 @@ function gatewayEmbedSrc(type, id, season, episode, backdropPath){
   else if (isNativeApp()) u.searchParams.set("cn_app", "1");
   // Idioma preferido en Web, celular y TV (es-MX → LAT primero en /v1/sources).
   u.searchParams.set("lang", CONFIG.LANG);
+  // Premium/VIP: el gateway quita la publicidad de este reproductor.
+  const entToken = entitlementToken();
+  if (entToken && isAdFreeEntitlement()){ u.searchParams.set("et", entToken); u.searchParams.set("eid", gateDeviceId()); }
   return u.href;
 }
 async function applyGatewayConfig(data = {}){
@@ -399,6 +444,8 @@ function gateBody(action, item){
     if (Number(item.season) > 0) body.season = Number(item.season);
     if (Number(item.episode) > 0) body.episode = Number(item.episode);
   }
+  const ent = entitlementToken();
+  if (ent) body.entitlement = ent;
   return body;
 }
 function updateDownloadBadge(){
@@ -447,6 +494,10 @@ function downloadGatewayContext(){
   };
 }
 async function startOfflineDownload(meta){
+  if (!isVipEntitlement()){
+    if (isNativeApp() && !isTvMode) toast("Las descargas son exclusivas para usuarios VIP. Activá tu código VIP en Configuración.");
+    return;
+  }
   if (!canUseOfflineDownloads()) return;
   if (releaseGateBusy) return toast("Hay una operación en curso.");
   const tmdbId = Number(meta.tmdbId) || 0;
@@ -485,7 +536,9 @@ async function startOfflineDownload(meta){
     refreshDownloads();
     return true;
   };
-  if (!ENABLE_DOWNLOAD_ADS) return runStart("");
+  // VIP: siempre valida en /v1/stream/gate/start (aunque los anuncios estén
+  // apagados) para que el servidor exija entitlement VIP; responde releaseToken
+  // al instante si no hay pasos pendientes.
   return runReleaseGate("download", meta, runStart);
 }
 async function runReleaseGate(action, item, onRelease, failureMessage){
@@ -493,7 +546,11 @@ async function runReleaseGate(action, item, onRelease, failureMessage){
   releaseGateBusy = true;
   let start;
   try { start = await postGate("/v1/stream/gate/start", gateBody(action, item)); }
-  catch(e){ releaseGateBusy = false; if (failureMessage !== false) toast(failureMessage || "No se pudo iniciar la compuerta. Intentá de nuevo."); return false; }
+  catch(e){ releaseGateBusy = false; if (failureMessage !== false) toast(failureMessage || (e && e.data && e.data.error === "vip_required" ? "Las descargas son exclusivas para usuarios VIP." : "No se pudo iniciar la compuerta. Intentá de nuevo.")); return false; }
+  if (start && start.releaseToken){
+    releaseGateBusy = false;
+    try { return Boolean(await onRelease(start.releaseToken)); } catch(e) { return false; }
+  }
   return new Promise(resolve => {
     let currentStep = Number(start.currentStep) || 1;
     let totalSteps = Math.max(1, Number(start.totalSteps) || 1);
@@ -4909,6 +4966,16 @@ function renderSettings(status = ""){
       </div>
       ${status ? `<p class="muted" role="status">${esc(status)}</p>` : ""}
     </div>
+    <div class="settings-card"><h3>Acceso Premium / VIP</h3>
+      <p class="muted">Código Premium: quita la publicidad. Código VIP: quita la publicidad y habilita las descargas. El acceso queda guardado en este dispositivo.</p>
+      <p class="muted" role="status">${entitlementTier() === "vip" ? "VIP activo: descargas y reproducción sin publicidad." : entitlementTier() === "premium" ? "Premium activo: reproducción sin publicidad." : "Sin acceso premium: las descargas no están disponibles."}</p>
+      <div class="entitlement-row">
+        <input id="entitlementCode" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Código de acceso" aria-label="Código de acceso Premium o VIP">
+        <button id="entitlementActivate" class="btn primary" type="button">Activar código</button>
+      </div>
+      <p id="entitlementStatus" class="muted" role="status"></p>
+      ${entitlementTier() !== "free" ? `<button id="entitlementRemove" class="btn ghost btn-sm" type="button">Quitar acceso</button>` : ""}
+    </div>
   </section>`,"settings-modal-shell");
   $("#kidsToggleBtn")?.addEventListener("click", () => {
     if (!kidsModeEnabled){ if (!hasPin) renderPinScreen("create", { activate: true }); else setKidsMode(true); }
@@ -4916,6 +4983,32 @@ function renderSettings(status = ""){
   });
   $("#pinManageBtn")?.addEventListener("click", () => renderPinScreen(hasPin ? "change" : "create", { activate: false }));
   $("#pinRemoveBtn")?.addEventListener("click", () => renderPinScreen("remove"));
+  $("#entitlementActivate")?.addEventListener("click", async () => {
+    const input = $("#entitlementCode"), button = $("#entitlementActivate"), statusEl = $("#entitlementStatus");
+    if (!input || !button) return;
+    button.disabled = true;
+    if (statusEl) statusEl.textContent = "Validando código…";
+    const result = await activateEntitlementCode(input.value);
+    if (result.ok){
+      toast(result.tier === "vip" ? "Acceso VIP activado." : "Acceso Premium activado.");
+      closeModal();
+      router();
+      return;
+    }
+    button.disabled = false;
+    if (statusEl) statusEl.textContent = result.error || "No se pudo activar el código.";
+  });
+  $("#entitlementCode")?.addEventListener("keydown", event => {
+    if (event.key === "Enter"){ event.preventDefault(); $("#entitlementActivate")?.click(); }
+  });
+  $("#entitlementRemove")?.addEventListener("click", () => {
+    entitlement = null;
+    store.remove(ENTITLEMENT_KEY);
+    updateDeviceMode();
+    closeModal();
+    if ((parseHash().parts[0] || "") === "descargas") location.hash = "#/"; else router();
+    toast("Acceso premium quitado.");
+  });
 }
 function openSettings(){ renderSettings(); }
 function renderPinScreen(mode, opts = {}){
@@ -5599,6 +5692,7 @@ document.addEventListener("click", e => {
   }catch(e){}
   if (!localBrowser && typeof configData.apiBaseUrl === "string" && configData.apiBaseUrl.trim()) API_BASE_URL = configData.apiBaseUrl.trim().replace(/\/$/, "");
   await applyGatewayConfig(configData);
+  await verifyStoredEntitlement();
   try{ await loadGenres(); }catch(e){}
   setupHeaderSearch();
   updateNotificationBadge();

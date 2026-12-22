@@ -61,6 +61,9 @@ body.tv-mode button,body.tv-mode a,body.tv-mode select{transition:transform .12s
 .settings-card h3{font-size:17px}
 .settings-card p{font-size:13px;line-height:1.45}
 .settings-card .btn{justify-self:start}
+.entitlement-row{display:flex;gap:8px;flex-wrap:wrap}
+.entitlement-row input{flex:1;min-width:160px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+.entitlement-row .btn{justify-self:auto}
 .pin-manage{display:grid;gap:10px}
 .pin-manage-actions{display:flex;flex-wrap:wrap;gap:8px}
 .btn.btn-sm{padding:8px 13px;border-radius:8px;font-size:12.5px;font-weight:700}

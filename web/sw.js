@@ -2,7 +2,7 @@
  * interfaz y la página de Descargas abran también sin conexión (necesario para
  * reproducir las descargas offline del celular). Las APIs y el video online no
  * pasan por esta caché. */
-const SHELL_CACHE = "novapelis-shell-v5";
+const SHELL_CACHE = "novapelis-shell-v6";
 const SHELL_FILES = [
   "./",
   "./index.html",

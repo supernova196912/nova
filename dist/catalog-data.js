@@ -90,10 +90,12 @@
   function titleOf(item){ return item?.title || item?.name || ""; }
   function yearOf(item){ return String(item?.release_date || item?.first_air_date || "").slice(0, 4); }
   function isFutureRelease(item){
-    const raw = item?.release_date || item?.first_air_date;
+    const raw = String(item?.release_date || item?.first_air_date || "").slice(0, 10);
     if (!raw) return false;
-    const time = new Date(raw + "T23:59:59").getTime();
-    return Number.isFinite(time) && time > Date.now();
+    // Comparar fechas de calendario locales: el día de estreno ya está disponible.
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    return raw > today;
   }
   function scoreOf(value){ return Number(value) > 0 ? Number(value).toFixed(1) : "N/A"; }
   function image(path, size){ return path ? "https://image.tmdb.org/t/p/" + size + path : ""; }

@@ -6,7 +6,7 @@
   "scripts": {
     "config:env": "node scripts/generate-env-config.mjs && npm run build:web",
     "build:web": "node scripts/build-web.mjs",
-    "sync:android": "node scripts/generate-env-config.mjs && cap sync android",
+    "sync:android": "node scripts/generate-env-config.mjs && npm run build:web && cap sync android",
     "android": "cap open android"
   },
   "dependencies": {

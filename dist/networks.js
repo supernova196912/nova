@@ -1,4 +1,4 @@
-(function(){
+(function() {
   "use strict";
   const networks = {
     netflix: 213,
@@ -24,20 +24,24 @@
     "hbo-max": "hbo",
     "apple": "apple-tv"
   };
-
-  function normalize(value){ return String(value || "").trim().toLowerCase().replace(/\s+/g, "-"); }
-  function idFor(slug){
+  function normalize(value) {
+    return String(value || "").trim().toLowerCase().replace(/\s+/g, "-");
+  }
+  function idFor(slug) {
     const key = normalize(slug);
     if (/^\d+$/.test(key)) return Number(key);
-    if (networks[key] !== undefined) return networks[key];
+    if (networks[key] !== void 0) return networks[key];
     const alias = aliases[key];
-    return alias && networks[alias] !== undefined ? networks[alias] : 0;
+    return alias && networks[alias] !== void 0 ? networks[alias] : 0;
   }
-  function slugFor(id){
-    return Object.keys(networks).find(key => String(networks[key]) === String(id)) || "";
+  function slugFor(id) {
+    return Object.keys(networks).find((key) => String(networks[key]) === String(id)) || "";
   }
-  function nameFor(id){ return labels[Number(id)] || ""; }
-  function options(){ return Object.keys(networks).map(slug => ({ slug, id: networks[slug], name: nameFor(networks[slug]) || slug })); }
-
+  function nameFor(id) {
+    return labels[Number(id)] || "";
+  }
+  function options() {
+    return Object.keys(networks).map((slug) => ({ slug, id: networks[slug], name: nameFor(networks[slug]) || slug }));
+  }
   window.CINENOVA_NETWORKS = { networks, labels, idFor, slugFor, nameFor, options };
 })();

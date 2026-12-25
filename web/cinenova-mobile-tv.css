@@ -161,7 +161,8 @@ body.tv-mode .hero-thumb-title { font-size: 10px; }
   box-shadow: 0 8px 24px rgba(229,9,20,.24);
 }
 .download-app-btn:hover { filter: brightness(1.12); transform: translateY(-1px); }
-body.native-app .download-app-btn { display: none; }
+body.native-app .download-app-btn,
+html.native-app .download-app-btn { display: none !important; }
 
 .dhero {
   min-height: 500px;

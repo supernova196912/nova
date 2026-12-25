@@ -5,9 +5,59 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: https://image.tmdb.org https://i.ytimg.com; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* https: https://vg-core.novapelis.workers.dev https://*.workers.dev; frame-src 'self' http://127.0.0.1:* https: https://vg-core.novapelis.workers.dev https://*.workers.dev; media-src 'self' blob: data: http://127.0.0.1:* https:; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="theme-color" content="#0a0a0a">
+<script>
+/* Compatibilidad WebView antigua (decos Android 7/8) y deteccion nativa temprana. */
+(function(){
+  try {
+    if (window.Promise) {
+      if (!Promise.prototype.finally) {
+        Promise.prototype.finally = function(onFinally) {
+          var C = this.constructor;
+          return this.then(
+            function(value){ return C.resolve(onFinally()).then(function(){ return value; }); },
+            function(reason){ return C.resolve(onFinally()).then(function(){ throw reason; }); }
+          );
+        };
+      }
+      if (!Promise.allSettled) {
+        Promise.allSettled = function(items) {
+          return Promise.all((items || []).map(function(item){
+            return Promise.resolve(item).then(
+              function(value){ return { status: "fulfilled", value: value }; },
+              function(reason){ return { status: "rejected", reason: reason }; }
+            );
+          }));
+        };
+      }
+    }
+    if (!Object.entries) {
+      Object.entries = function(obj) {
+        var keys = Object.keys(obj), out = [], i = 0;
+        for (; i < keys.length; i++) out.push([keys[i], obj[keys[i]]]);
+        return out;
+      };
+    }
+    if (!String.prototype.padStart) {
+      String.prototype.padStart = function(targetLength, padString) {
+        targetLength = targetLength >> 0;
+        padString = padString === undefined ? " " : String(padString);
+        if (!padString) padString = " ";
+        if (this.length >= targetLength) return String(this);
+        var needed = targetLength - this.length;
+        while (padString.length < needed) padString += padString;
+        return padString.slice(0, needed) + String(this);
+      };
+    }
+    var cap = window.Capacitor;
+    var native = !!(cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform())
+      || !!(window.CinenovaTvRemote || window.CinenovaVault || window.CinenovaLive);
+    if (native && document.documentElement) document.documentElement.className += " native-app";
+  } catch(e) {}
+})();
+</script>
 <meta name="description" content="Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.">
 <meta name="robots" content="index, follow">
-<link rel="canonical" href="https://nova-2yi.pages.dev/">
+<link rel="canonical" href="https://novapelis.com/">
 <meta property="og:title" content="NOVAPELIS — Películas y series">
 <meta property="og:description" content="Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.">
 <meta property="og:type" content="website">
@@ -16,15 +66,15 @@
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="NOVAPELIS — Películas y series">
 <meta name="twitter:description" content="Descubre películas, series, tendencias y fichas de entretenimiento con metadatos de TMDB.">
-<link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png?v=20261225c">
-<link rel="icon" type="image/png" sizes="16x16" href="./icons/favicon-16.png?v=20261225c">
-<link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon-48.png?v=20261225c">
-<link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=20261225c">
+<link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png?v=20261225d">
+<link rel="icon" type="image/png" sizes="16x16" href="./icons/favicon-16.png?v=20261225d">
+<link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon-48.png?v=20261225d">
+<link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png?v=20261225d">
 <link rel="manifest" href="./manifest.json">
-<script type="application/ld+json" id="structuredData">{"@context":"https://schema.org","@type":"WebSite","name":"NOVAPELIS","url":"https://nova-2yi.pages.dev/","potentialAction":{"@type":"SearchAction","target":"https://nova-2yi.pages.dev/#/buscar?q={search_term_string}","query-input":"required name=search_term_string"}}</script>
+<script type="application/ld+json" id="structuredData">{"@context":"https://schema.org","@type":"WebSite","name":"NOVAPELIS","url":"https://novapelis.com/","potentialAction":{"@type":"SearchAction","target":"https://novapelis.com/#/buscar?q={search_term_string}","query-input":"required name=search_term_string"}}</script>
 <title>NOVAPELIS — Películas y series</title>
-<link rel="stylesheet" href="./app.css?v=20261225c">
-<link rel="stylesheet" href="./cinenova-mobile-tv.css?v=20261225c">
+<link rel="stylesheet" href="./app.css?v=20261225d">
+<link rel="stylesheet" href="./cinenova-mobile-tv.css?v=20261225d">
 </head>
 <body>
 
@@ -55,7 +105,7 @@
 </section>
 
 <header>
-  <a href="#/" class="logo" aria-label="NOVAPELIS"><img src="./icons/logo-novapelis.png?v=20261225c" alt="NOVAPELIS"></a>
+  <a href="#/" class="logo" aria-label="NOVAPELIS"><img src="./icons/logo-novapelis.png?v=20261225d" alt="NOVAPELIS"></a>
   <nav id="nav" aria-label="Navegación principal">
     <a href="#/" data-r="">Inicio</a>
     <a href="#/peliculas" data-r="peliculas">Películas</a>
@@ -106,10 +156,10 @@
 <div id="toast"></div>
 
 <script src="./vendor/hls.min.js?v=1.7.4"></script>
-<script src="./genres.js?v=20261213e"></script>
-<script src="./networks.js?v=20261213e"></script>
-<script src="./catalog-data.js?v=20261225c"></script>
-<script src="./components.js?v=20261213e"></script>
-<script src="./app.js?v=20261225c"></script>
+<script src="./genres.js?v=20261225d"></script>
+<script src="./networks.js?v=20261225d"></script>
+<script src="./catalog-data.js?v=20261225d"></script>
+<script src="./components.js?v=20261225d"></script>
+<script src="./app.js?v=20261225d"></script>
 </body>
 </html>

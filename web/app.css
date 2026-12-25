@@ -282,7 +282,7 @@ body.player-open>header,body.player-open>footer,body.player-open>.bottom-nav{dis
 
 /* FOOTER */
 footer{margin-top:50px;padding:40px 4% 30px;background:#0a0a0a;color:var(--muted);font-size:13px}
-body.native-app footer{display:none!important}
+body.native-app footer,html.native-app footer{display:none!important}
 .fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:22px;margin-bottom:24px}
 .fgrid h4{color:#fff;margin-bottom:10px;font-size:14px}
 .fgrid a,.fgrid button{display:block;margin:6px 0;text-align:left;color:var(--muted);font-size:13px}

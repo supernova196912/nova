@@ -172,8 +172,11 @@ const tvRowCache = new Map();
 const tvDetailCache = new Map();
 const tvDetailRequested = new WeakSet();
 function isNativeApp(){
-  return Boolean((window.Capacitor && window.Capacitor.isNativePlatform?.())
-    || (location.hostname === "localhost" && /Android/i.test(navigator.userAgent || "")));
+  try { if (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform()) return true; } catch(e){}
+  // Fallback para WebView antiguos donde el puente de Capacitor no inyecta
+  // window.Capacitor: MainActivity expone estas interfaces en toda WebView de la app.
+  try { if (window.CinenovaTvRemote || window.CinenovaVault || window.CinenovaLive) return true; } catch(e){}
+  return location.hostname === "localhost" && /Android/i.test(navigator.userAgent || "");
 }
 function canUseOfflineDownloads(){ return isNativeApp() && !isTvMode && isVipEntitlement() && Boolean(window.CinenovaVault?.isMobileDownloadsSupported?.()); }
 function hasNativeLocalProxyV2(){
@@ -190,6 +193,7 @@ function updateDeviceMode(){
   const coarseLarge = matchMedia("(min-width: 1024px) and (pointer: coarse)").matches;
   isTvMode = forced || tvUa || coarseLarge || nativeTv || (nativeApp && nativeDpadTvMode);
   document.body.classList.toggle("native-app", nativeApp);
+  document.documentElement.classList.toggle("native-app", nativeApp);
   document.body.classList.toggle("tv-mode", isTvMode);
   document.body.classList.toggle("kids-mode", kidsModeEnabled);
   const badge = $("#kidsBadge"); if (badge) badge.hidden = !kidsModeEnabled;
@@ -5705,13 +5709,13 @@ document.addEventListener("click", e => {
     if (cfg.ok) configData = await cfg.json();
   }catch(e){}
   if (!localBrowser && typeof configData.apiBaseUrl === "string" && configData.apiBaseUrl.trim()) API_BASE_URL = configData.apiBaseUrl.trim().replace(/\/$/, "");
-  await applyGatewayConfig(configData);
-  await verifyStoredEntitlement();
+  try{ await applyGatewayConfig(configData); }catch(e){}
+  try{ await verifyStoredEntitlement(); }catch(e){}
   try{ await loadGenres(); }catch(e){}
-  setupHeaderSearch();
+  try{ setupHeaderSearch(); }catch(e){}
   updateNotificationBadge();
-  if (!isTvMode) loadNotifications();
-  if (canUseOfflineDownloads()) refreshDownloads();
+  try{ if (!isTvMode) loadNotifications(); }catch(e){}
+  try{ if (canUseOfflineDownloads()) refreshDownloads(); }catch(e){}
   router();
 })();
 // Shell offline (PWA/WebView): permite abrir Descargas y reproducir lo bajado sin red.

@@ -113,7 +113,7 @@ public class MainActivity extends BridgeActivity {
     };
     /** Orígenes propios (Capacitor) que sí pueden recibir X-Requested-With: com.nova.cinenova. */
     private static final Set<String> APP_LOCAL_ORIGINS = Collections.unmodifiableSet(
-        new HashSet<>(Arrays.asList("https://localhost", "http://localhost", "capacitor://localhost")));
+        new HashSet<>(Arrays.asList("https://localhost", "http://localhost", "capacitor://localhost", "https://novapelis.com", "https://www.novapelis.com")));
 
     private View fullscreenView;
     private BridgeWebChromeClient fullscreenChromeClient;
@@ -883,9 +883,22 @@ public class MainActivity extends BridgeActivity {
             super.onBackPressed();
             return;
         }
-        bridge.getWebView().evaluateJavascript(
+        final WebView webView = bridge.getWebView();
+        if (webView == null) {
+            if (fullscreenView != null) hideFullscreenView();
+            else super.onBackPressed();
+            return;
+        }
+        // Si el WebView quedó colgado (p.ej. tras un congelamiento de video),
+        // Atrás no puede quedar bloqueado: tras 1.2 s sin respuesta cerramos la Activity.
+        final boolean[] answered = {false};
+        final Runnable fallback = () -> { if (!answered[0]) finish(); };
+        webView.postDelayed(fallback, 1200);
+        webView.evaluateJavascript(
             "window.onAndroidBackPressed ? window.onAndroidBackPressed() : false",
             result -> {
+                answered[0] = true;
+                webView.removeCallbacks(fallback);
                 if (fullscreenView != null && !playerFullscreenActive) hideFullscreenView();
                 else if (!"true".equals(result)) super.onBackPressed();
             }
@@ -925,15 +938,27 @@ public class MainActivity extends BridgeActivity {
             if (playerKey != null) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN
                     && (event.getRepeatCount() == 0 || repeatable)) {
-                    String jsKey = JSONObject.quote(playerKey);
-                    WebView webView = bridge == null ? null : bridge.getWebView();
+                    final String jsKey = JSONObject.quote(playerKey);
+                    final WebView webView = bridge == null ? null : bridge.getWebView();
                     if (webView != null) {
                         // El reproductor TV propio (overlay en nova) tiene su propio mapa de
                         // teclas; si no está activo, sigue el puente del iframe del gateway.
-                        String script = "window.cinenovaTvPlayerActive===true"
+                        final String script = "window.cinenovaTvPlayerActive===true"
                             + "?(window.cinenovaTvPlayerKey&&window.cinenovaTvPlayerKey(" + jsKey + "))"
                             + ":(window.cinenovaForwardPlayerKey&&window.cinenovaForwardPlayerKey(" + jsKey + "))";
-                        runOnUiThread(() -> webView.evaluateJavascript(script, null));
+                        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                            // Atrás durante el reproductor: si el WebView no responde
+                            // (video congelado), cerrar la Activity en vez de consumir la tecla.
+                            final boolean[] answered = {false};
+                            final Runnable fallback = () -> { if (!answered[0]) finish(); };
+                            webView.postDelayed(fallback, 1600);
+                            webView.evaluateJavascript(script, result -> {
+                                answered[0] = true;
+                                webView.removeCallbacks(fallback);
+                            });
+                        } else {
+                            runOnUiThread(() -> webView.evaluateJavascript(script, null));
+                        }
                     }
                 }
                 // Consumir DOWN y UP impide que el WebView/iframe reciba la tecla.

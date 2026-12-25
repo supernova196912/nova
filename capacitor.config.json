@@ -1,15 +1,16 @@
 {
   "appId": "com.nova.cinenova",
   "appName": "NOVAPELIS",
-  "webDir": "web",
+  "webDir": "dist",
   "android": {
     "path": "android-capacitor",
     "allowMixedContent": true
   },
   "server": {
-    "url": "https://nova-2yi.pages.dev",
+    "url": "https://novapelis.com",
     "allowNavigation": [
-      "nova-2yi.pages.dev",
+      "novapelis.com",
+      "*.novapelis.com",
       "vg-core.novapelis.workers.dev",
       "*.workers.dev"
     ]

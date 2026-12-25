@@ -2,7 +2,7 @@
  * interfaz y la página de Descargas abran también sin conexión (necesario para
  * reproducir las descargas offline del celular). Las APIs y el video online no
  * pasan por esta caché. */
-const SHELL_CACHE = "novapelis-shell-v6";
+const SHELL_CACHE = "novapelis-shell-v7";
 const SHELL_FILES = [
   "./",
   "./index.html",
@@ -28,7 +28,7 @@ self.addEventListener("install", event => {
   self.skipWaiting();
   event.waitUntil(
     caches.open(SHELL_CACHE)
-      .then(cache => Promise.allSettled(SHELL_FILES.map(url => cache.add(url))))
+      .then(cache => Promise.all(SHELL_FILES.map(url => cache.add(url).catch(() => undefined))))
       .catch(() => undefined)
   );
 });

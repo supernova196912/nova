@@ -1,4 +1,4 @@
-(function(){
+(function() {
   "use strict";
   const movie = {
     action: 28,
@@ -40,74 +40,103 @@
     western: 37
   };
   const movieLabels = {
-    28: "Acción", 12: "Aventura", 16: "Animación", 35: "Comedia", 80: "Crimen",
-    99: "Documental", 18: "Drama", 10751: "Familia", 14: "Fantasía", 36: "Historia",
-    27: "Terror", 10402: "Música", 9648: "Misterio", 10749: "Romance",
-    878: "Ciencia ficción", 10770: "Película de TV", 53: "Suspenso", 10752: "Guerra", 37: "Western"
+    28: "Acci\xF3n",
+    12: "Aventura",
+    16: "Animaci\xF3n",
+    35: "Comedia",
+    80: "Crimen",
+    99: "Documental",
+    18: "Drama",
+    10751: "Familia",
+    14: "Fantas\xEDa",
+    36: "Historia",
+    27: "Terror",
+    10402: "M\xFAsica",
+    9648: "Misterio",
+    10749: "Romance",
+    878: "Ciencia ficci\xF3n",
+    10770: "Pel\xEDcula de TV",
+    53: "Suspenso",
+    10752: "Guerra",
+    37: "Western"
   };
   const tvLabels = {
-    10759: "Acción y aventura", 16: "Animación", 35: "Comedia", 80: "Crimen",
-    99: "Documental", 18: "Drama", 10751: "Familia", 10762: "Infantil", 9648: "Misterio",
-    10763: "Noticias", 10764: "Reality", 10765: "Ciencia ficción y fantasía", 10766: "Telenovela",
-    10767: "Talk show", 10768: "Guerra y política", 37: "Western"
+    10759: "Acci\xF3n y aventura",
+    16: "Animaci\xF3n",
+    35: "Comedia",
+    80: "Crimen",
+    99: "Documental",
+    18: "Drama",
+    10751: "Familia",
+    10762: "Infantil",
+    9648: "Misterio",
+    10763: "Noticias",
+    10764: "Reality",
+    10765: "Ciencia ficci\xF3n y fantas\xEDa",
+    10766: "Telenovela",
+    10767: "Talk show",
+    10768: "Guerra y pol\xEDtica",
+    37: "Western"
   };
   const aliases = {
     "ciencia-ficcion": "science-fiction",
     "sci-fi": "science-fiction",
-    "acción": "action",
+    "acci\xF3n": "action",
     "accion": "action",
     "aventura": "adventure",
     "animacion": "animation",
-    "animación": "animation",
+    "animaci\xF3n": "animation",
     "comedia": "comedy",
     "crimen": "crime",
     "documental": "documentary",
     "drama": "drama",
     "familia": "family",
     "fantasia": "fantasy",
-    "fantasía": "fantasy",
+    "fantas\xEDa": "fantasy",
     "historia": "history",
     "terror": "horror",
     "musica": "music",
-    "música": "music",
+    "m\xFAsica": "music",
     "misterio": "mystery",
     "romance": "romance",
     "suspenso": "thriller",
     "guerra": "war",
     "belico": "war",
-    "bélico": "war",
+    "b\xE9lico": "war",
     "western": "western",
     "infantil": "kids",
     "telenovela": "soap",
     "guerra-politica": "war-politics",
     "guerra-y-politica": "war-politics"
   };
-
-  function normalizeSlug(value){
+  function normalizeSlug(value) {
     return String(value || "").trim().toLowerCase().replace(/_/g, "-");
   }
-  function mapFor(type){ return type === "tv" ? tv : movie; }
-  function labelsFor(type){ return type === "tv" ? tvLabels : movieLabels; }
-  function idFor(type, slug){
+  function mapFor(type) {
+    return type === "tv" ? tv : movie;
+  }
+  function labelsFor(type) {
+    return type === "tv" ? tvLabels : movieLabels;
+  }
+  function idFor(type, slug) {
     const key = normalizeSlug(slug);
     const map = mapFor(type);
     if (/^\d+$/.test(key)) return Number(key);
-    if (map[key] !== undefined) return map[key];
+    if (map[key] !== void 0) return map[key];
     const alias = aliases[key];
-    return alias && map[alias] !== undefined ? map[alias] : 0;
+    return alias && map[alias] !== void 0 ? map[alias] : 0;
   }
-  function slugFor(type, id){
+  function slugFor(type, id) {
     const map = mapFor(type);
-    const match = Object.keys(map).find(key => String(map[key]) === String(id));
+    const match = Object.keys(map).find((key) => String(map[key]) === String(id));
     return match || "";
   }
-  function nameFor(type, id){
+  function nameFor(type, id) {
     return labelsFor(type)[Number(id)] || "";
   }
-  function options(type){
+  function options(type) {
     const map = mapFor(type), labels = labelsFor(type);
-    return Object.keys(map).map(slug => ({ slug, id: map[slug], name: labels[map[slug]] || slug }));
+    return Object.keys(map).map((slug) => ({ slug, id: map[slug], name: labels[map[slug]] || slug }));
   }
-
   window.CINENOVA_GENRES = { movie, tv, aliases, movieLabels, tvLabels, idFor, slugFor, nameFor, options, mapFor, labelsFor };
 })();

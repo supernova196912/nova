@@ -1,7 +1,7 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { build, transform } from 'esbuild';
 import CleanCSS from 'clean-css';
 import { minify } from 'html-minifier-terser';
 
@@ -21,8 +21,16 @@ async function copyStatic(from, to) {
   }
 }
 await copyStatic(source, output);
-const bundled = await build({ entryPoints: [path.join(source, 'app.js')], outfile: path.join(output, 'app.js'), bundle: true, write: false, format: 'iife', target: 'es2020', minify: true, legalComments: 'none', sourcemap: false });
+// WebView antiguos de decos/Android TV (Chromium 51-79) no entienden `?.` ni `??`.
+// Compilamos a ES2015 todas las piezas JS, no solo app.js.
+const JS_TARGET = 'es2015';
+const bundled = await build({ entryPoints: [path.join(source, 'app.js')], outfile: path.join(output, 'app.js'), bundle: true, write: false, format: 'iife', target: JS_TARGET, minify: true, legalComments: 'none', sourcemap: false });
 await writeFile(path.join(output, 'app.js'), bundled.outputFiles[0].text);
+for (const file of ['catalog-data.js', 'components.js', 'genres.js', 'networks.js', 'sw.js']) {
+  const src = await readFile(path.join(source, file), 'utf8');
+  const result = await transform(src, { loader: 'js', target: JS_TARGET, minify: false, legalComments: 'none' });
+  await writeFile(path.join(output, file), result.code);
+}
 for (const file of ['app.css', 'cinenova-mobile-tv.css']) {
   const result = new CleanCSS({ level: 2 }).minify(await readFile(path.join(source, file), 'utf8'));
   if (result.errors.length) throw new Error(`${file}: ${result.errors.join('; ')}`);

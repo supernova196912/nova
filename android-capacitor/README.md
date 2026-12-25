@@ -48,7 +48,7 @@ Si todavía no publicaste Pages, puedes compilar la interfaz, pero el catálogo 
 
 ## Actualizaciones remotas de la interfaz
 
-La APK carga la interfaz desde `https://nova-2yi.pages.dev` (configurada en `capacitor.config.json`). Al publicar cambios de HTML, CSS o JavaScript en la rama de producción de Cloudflare Pages, la app los recibirá al volver a abrirse o recargar la vista; para esos cambios no hace falta compilar ni reinstalar otra APK. El dispositivo necesita conexión a Internet para iniciar y actualizar la interfaz.
+La APK carga la interfaz desde `https://novapelis.com` (configurada en `capacitor.config.json`). Al publicar cambios de HTML, CSS o JavaScript en la rama de producción de Cloudflare Pages, la app los recibirá al volver a abrirse o recargar la vista; para esos cambios no hace falta compilar ni reinstalar otra APK. El dispositivo necesita conexión a Internet para iniciar y actualizar la interfaz.
 
 Esto actualiza la parte web de la app. Cambios en código Android/Java, permisos, plugins, orientación o comportamiento nativo todavía requieren compilar y distribuir una APK nueva. La app no instala APKs ni actualiza código nativo en silencio.
 

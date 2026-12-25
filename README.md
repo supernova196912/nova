@@ -10,7 +10,7 @@ Este documento es la guía de entrada para desarrollar, desplegar y dar soporte 
 - El backend de catálogo es una Cloudflare Pages Function: `functions/api/tmdb/[[path]].js`. La clave de TMDB se configura como secret de Cloudflare y nunca debe llegar al navegador, al APK ni a Git.
 - La reproducción usa el motor propio `vg-core.novapelis.workers.dev`. La web carga `/embed/...` y la app Android/TV consulta primero `/v1/sources/movie/{id}` o `/v1/sources/tv/{id}/{temporada}/{episodio}`; si hay `hls`/`mp4` se entrega directo al reproductor nativo sin WebView. Solo cuando el título únicamente publica embeds IP-locked se usa el proxy saneado `/p/<provider>` del gateway.
 - El proyecto Android que se compila es `android-capacitor/`. `android/` es una versión anterior y no es el destino actual.
-- La app apunta a la web remota `https://nova-2yi.pages.dev` desde `capacitor.config.json`. Por eso cambios de interfaz publicados en Pages llegan al abrir de nuevo la app; cambios nativos Java requieren compilar e instalar otro APK.
+- La app apunta a la web remota `https://novapelis.com` desde `capacitor.config.json`. Por eso cambios de interfaz publicados en Pages llegan al abrir de nuevo la app; cambios nativos Java requieren compilar e instalar otro APK.
 - La carpeta `chrome-unlimplay-adblock/` contiene una extensión del navegador que el usuario pidió expresamente dejar intacta. No modificarla ni asumir que la app o el sitio la necesitan.
 
 ## Arquitectura
@@ -93,7 +93,7 @@ La extensión local del navegador es independiente y queda fuera del alcance de 
 
 ### Cloudflare Pages
 
-En la configuración del proyecto Pages `nova-2yi`, configurar `TMDB_API_KEY` como **secret/variable de entorno cifrada**, tanto para el entorno de producción como para Preview si se usan ambos. La Function espera `env.TMDB_API_KEY`. Configurar también los orígenes permitidos sólo si la política CORS del código requiere dominios adicionales. No es necesario un archivo `.env` publicado en Pages.
+En la configuración del proyecto Pages de `novapelis.com`, configurar `TMDB_API_KEY` como **secret/variable de entorno cifrada**, tanto para el entorno de producción como para Preview si se usan ambos. La Function espera `env.TMDB_API_KEY`. Configurar también los orígenes permitidos sólo si la política CORS del código requiere dominios adicionales. No es necesario un archivo `.env` publicado en Pages.
 
 La Function restringe el proxy a rutas válidas de TMDB y sólo acepta los métodos previstos (GET/OPTIONS). Añade la clave en upstream como Bearer cuando el valor tiene forma de token JWT; en caso contrario la pasa como `api_key`. Respuestas exitosas se cachean brevemente; errores no se guardan. Si el catálogo aparece vacío, revisar primero el secret del entorno de producción y las respuestas de `/api/tmdb/...`.
 
@@ -123,7 +123,7 @@ El usuario ejecutó `python server.py` y recibió que faltaba `remote`. La versi
 
 ## Publicar la web en Cloudflare Pages
 
-El dominio de producción documentado es [nova-2yi.pages.dev](https://nova-2yi.pages.dev). Es un proyecto **Pages**. No confundir con el Worker antiguo `nova.pelisnova.workers.dev`, ni con URLs de preview con hash de deployment.
+El dominio de producción documentado es [novapelis.com](https://novapelis.com). Es un proyecto **Pages**. No confundir con el Worker antiguo `nova.pelisnova.workers.dev`, ni con URLs de preview con hash de deployment.
 
 La integración de GitHub despliega commits del repositorio en Cloudflare. Revisar en Pages:
 
@@ -133,7 +133,7 @@ La integración de GitHub despliega commits del repositorio en Cloudflare. Revis
 - Que el deployment de producción corresponda al último commit esperado. GitHub y Cloudflare muestran identificadores distintos: comparar SHA del commit, no asumir que el número de deployment tiene que coincidir.
 - Que el secret `TMDB_API_KEY` esté configurado para producción.
 
-Después del deploy, validar catálogo, detalle y URL del reproductor desde `https://nova-2yi.pages.dev`; una preview no confirma que el alias de producción se haya actualizado. Si persiste una versión anterior, verificar la rama/build y recargar limpiando caché sólo después de comprobar el deployment.
+Después del deploy, validar catálogo, detalle y URL del reproductor desde `https://novapelis.com`; una preview no confirma que el alias de producción se haya actualizado. Si persiste una versión anterior, verificar la rama/build y recargar limpiando caché sólo después de comprobar el deployment.
 
 ## App Android, TV y celular
 
@@ -213,7 +213,7 @@ Esta sección recoge decisiones del historial y su implementación actual. No us
 4. No filtrar ni copiar `TMDB_API_KEY` a frontend, APK, archivos de configuración públicos, logs o commits.
 5. Mantener la reproducción en el motor propio (`/embed/...` y `/v1/sources/*`); no reintroducir iframes de reproductores de terceros.
 6. Recordar que la lista de dominios de anuncios es una mitigación que necesita mantenimiento y que excepciones de medios son intencionales para no romper playback.
-7. Distinguir Pages producción (`nova-2yi.pages.dev`) de previews y del Worker legado. Antes de concluir que un cambio no se desplegó, comparar SHA, rama y entorno.
+7. Distinguir Pages producción (`novapelis.com`) de previews y del Worker legado. Antes de concluir que un cambio no se desplegó, comparar SHA, rama y entorno.
 8. Distinguir cambios web remotos de cambios nativos Android. La actualización remota actual depende de `server.url` y de conexión; no anunciarla como updater OTA firmado.
 9. Para tareas Android TV, probar navegación real con control remoto, especialmente foco del iframe, barra de progreso y salida con Atrás. La compilación correcta por sí sola no prueba interacción del player externo.
 10. Al terminar una tarea, resumir archivos modificados, cómo se verificó y qué requiere publicar en Cloudflare o recompilar como APK.

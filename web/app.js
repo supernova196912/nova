@@ -2241,6 +2241,9 @@ function buildTvPlayerOverlay(title){
 function syncTvVideoViewport(video, force){
   const state = tvPlayer;
   if (!state || state.video !== video) return;
+  // Nunca forzar reflow/layout sobre el video en plena reproducción: en
+  // algunos WebView de Android TV congela la app. Solo carga inicial/forzado.
+  if (!force && (Number(video.currentTime) || 0) > 0.5) return;
   const vw = Number(video.videoWidth) || 0;
   const vh = Number(video.videoHeight) || 0;
   const sig = `${vw}x${vh}@${Number(window.innerWidth) || 0}x${Number(window.innerHeight) || 0}`;
@@ -2446,11 +2449,11 @@ function tvStartWatchdog(state){
     }
     // En red inestable no conviene destruir el búfer a los pocos segundos:
     // esperar 8 s y primero solo reanudar la carga en el mismo Hls.js.
-    if (now - (state.watchdogAt || now) < 8000) return;
+    if (now - (state.watchdogAt || now) < 12000) return;
     const strike = (state.watchdogStrikes || 0) + 1;
     state.watchdogStrikes = strike;
     state.watchdogAt = now;
-    if (strike === 1){
+    if (strike <= 2){
       if (state.hls){ try { state.hls.startLoad(t); } catch(e){} }
       try { video.play().catch(() => {}); } catch(e){}
     } else {
@@ -3146,10 +3149,10 @@ function tvStartVideo(url, kind, opts = {}){
     // livianos el bitrate es bajo, así que 120 s ocupan pocos MB y no cargan
     // la RAM de la TV: Mínima 90 s / 240 s / 40 MB; Liviana 120 s / 300 s / 64 MB;
     // Completa 100 s / 240 s / 96 MB.
-    maxBufferLength: minimalProfile ? 90 : liteProfile ? 120 : 100,
-    maxMaxBufferLength: minimalProfile ? 240 : liteProfile ? 300 : 240,
-    maxBufferSize: (minimalProfile ? 40 : liteProfile ? 64 : 96) * 1000 * 1000,
-    backBufferLength: minimalProfile ? 15 : liteProfile ? 20 : 30,
+    maxBufferLength: minimalProfile ? 30 : liteProfile ? 45 : 60,
+    maxMaxBufferLength: minimalProfile ? 60 : liteProfile ? 90 : 120,
+    maxBufferSize: (minimalProfile ? 24 : liteProfile ? 36 : 48) * 1000 * 1000,
+    backBufferLength: minimalProfile ? 10 : liteProfile ? 15 : 20,
     manifestLoadingTimeOut: 15000,
     manifestLoadingMaxRetry: 4,
     manifestLoadingRetryDelay: 800,
@@ -3177,10 +3180,9 @@ function tvStartVideo(url, kind, opts = {}){
   if (audioTracksEvt) hls.on(audioTracksEvt, () => { if (tvPlayer && tvPlayer.hls === hls) tvUpdateAudioButton(tvPlayer); });
   const audioSwitchedEvt = window.Hls?.Events?.AUDIO_TRACK_SWITCHED;
   if (audioSwitchedEvt) hls.on(audioSwitchedEvt, () => { if (tvPlayer && tvPlayer.hls === hls) tvUpdateAudioButton(tvPlayer); });
-  hls.on(window.Hls.Events.LEVEL_SWITCHED, () => {
-    if (!tvPlayer || tvPlayer.hls !== hls) return;
-    syncTvVideoViewport(video);
-  });
+  // LEVEL_SWITCHED no fuerza reflow del <video>: en Android TV un cambio de
+  // resolución en caliente podía congelar la superficie/UI.
+  hls.on(window.Hls.Events.LEVEL_SWITCHED, () => {});
   // Sin re-alineación automática en BUFFER_APPENDED: con pistas de audio
   // separadas (Vimeos) stopLoad/startLoad abortaba el fragmento de video tras
   // un seek y la imagen tardaba en aparecer. Queda solo el botón manual.

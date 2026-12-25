@@ -179,10 +179,11 @@ function isNativeApp(){
   return location.hostname === "localhost" && /Android/i.test(navigator.userAgent || "");
 }
 function canUseOfflineDownloads(){ return isNativeApp() && !isTvMode && isVipEntitlement() && Boolean(window.CinenovaVault?.isMobileDownloadsSupported?.()); }
-function hasNativeLocalProxyV2(){
-  if (!isNativeApp()) return false;
-  try { return Number(window.CinenovaVault?.localProxyVersion?.() || 0) >= 2; } catch(e){ return false; }
+function nativeLocalProxyVersion(){
+  if (!isNativeApp()) return 0;
+  try { return Number(window.CinenovaVault?.localProxyVersion?.() || 0) || 0; } catch(e){ return 0; }
 }
+function hasNativeLocalProxyV2(){ return nativeLocalProxyVersion() >= 2; }
 function updateDeviceMode(){
   const ua = navigator.userAgent || "";
   const nativeApp = isNativeApp();
@@ -2003,7 +2004,8 @@ function gatewaySourcesUrl(type, id, season, episode){
   const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
   if (!base || !numericId) return "";
   const platform = isTvMode ? "cn_tv=1" : (isNativeApp() ? "cn_app=1" : "");
-  const localProxy = hasNativeLocalProxyV2() ? "&lp=2" : "";
+  const lpVersion = nativeLocalProxyVersion();
+  const localProxy = lpVersion >= 2 ? `&lp=${Math.min(99, Math.floor(lpVersion))}` : "";
   const query = `lang=es-MX${platform ? `&${platform}` : ""}${localProxy}`;
   return type === "tv"
     ? `${base}/v1/sources/tv/${numericId}/${Number(season) || 1}/${Number(episode) || 1}?${query}`

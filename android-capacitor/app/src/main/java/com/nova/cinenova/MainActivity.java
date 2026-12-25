@@ -1586,6 +1586,8 @@ public class MainActivity extends BridgeActivity {
             || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".gif")
             || path.endsWith(".svg") || path.endsWith(".woff") || path.endsWith(".woff2")
             || path.endsWith(".vtt") || path.endsWith(".html")) return false;
+        // Dood: MP4 final sin extensión, firmado con token + expiry en la query.
+        if (value.contains("token=") && value.contains("expiry=")) return true;
         return path.endsWith(".m3u8") || path.endsWith(".mp4")
             || path.contains("/master") || path.contains("/playlist") || path.contains("/manifest")
             || path.contains("/hls/") || path.contains("/hls2/");
@@ -1599,7 +1601,7 @@ public class MainActivity extends BridgeActivity {
      * hook JS. Al capturarlo (o a los 10 s) destruye el WebView y avisa al principal.
      */
     private final class EmbedStreamExtractor {
-        private static final long TIMEOUT_MS = 10000L;
+        private static final long TIMEOUT_MS = 15000L;
         private final String requestId;
         private String embedUrl;
         private String refererUrl;
@@ -1780,7 +1782,8 @@ public class MainActivity extends BridgeActivity {
             if (!isEmbedStreamUrl(streamUrl) || !finished.compareAndSet(false, true)) return;
             timeoutHandler.removeCallbacksAndMessages(null);
             String lower = streamUrl.toLowerCase(Locale.ROOT);
-            String type = lower.contains(".mp4") && !lower.contains(".m3u8") ? "mp4" : "m3u8";
+            boolean tokenMp4 = lower.contains("token=") && lower.contains("expiry=") && !lower.contains(".m3u8");
+            String type = (lower.contains(".mp4") && !lower.contains(".m3u8")) || tokenMp4 ? "mp4" : "m3u8";
             String referer = finalReferer == null || finalReferer.trim().isEmpty() ? embedUrl : finalReferer.trim();
             // UA exacto del WebView extractor (sin recortar) y cookies del stream +
             // referer combinadas: la sesión del proxy queda idéntica a la del player.
@@ -1862,13 +1865,13 @@ public class MainActivity extends BridgeActivity {
                 + "var REQ=" + JSONObject.quote(requestId) + ";"
                 + "function api(win){try{return win.CinenovaEmbedProbe||(win.top&&win.top.CinenovaEmbedProbe)||window.CinenovaEmbedProbe;}catch(e){try{return window.CinenovaEmbedProbe;}catch(e2){return null;}}}"
                 + "function here(win){try{return win.location.href;}catch(e){return '';}}"
-                + "function looks(u){try{u=String(u||'').toLowerCase();if(u.indexOf('http://')!==0&&u.indexOf('https://')!==0)return false;if(u.indexOf('eltiopelis')>=0)return false;var p=u.split('#')[0].split('?')[0];if(p.slice(-3)==='.ts'||p.slice(-4)==='.m4s'||p.slice(-4)==='.aac')return false;return p.indexOf('.m3u8')>=0||p.indexOf('.mp4')>=0||p.indexOf('/master')>=0||p.indexOf('/playlist')>=0||p.indexOf('/manifest')>=0||p.indexOf('/hls/')>=0||p.indexOf('/hls2/')>=0;}catch(e){return false;}}"
+                + "function looks(u){try{u=String(u||'').toLowerCase();if(u.indexOf('http://')!==0&&u.indexOf('https://')!==0)return false;if(u.indexOf('eltiopelis')>=0)return false;var p=u.split('#')[0].split('?')[0];if(p.slice(-3)==='.ts'||p.slice(-4)==='.m4s'||p.slice(-4)==='.aac')return false;if(u.indexOf('token=')>=0&&u.indexOf('expiry=')>=0)return true;return p.indexOf('.m3u8')>=0||p.indexOf('.mp4')>=0||p.indexOf('/master')>=0||p.indexOf('/playlist')>=0||p.indexOf('/manifest')>=0||p.indexOf('/hls/')>=0||p.indexOf('/hls2/')>=0;}catch(e){return false;}}"
                 + "function report(win,u){try{u=String(u||'');if(!looks(u))return;var a=api(win);if(a)a.reportStream(REQ,u,here(win));}catch(e){}}"
                 + "function mute(win){try{var proto=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(proto&&!proto.__cnEmbedMuted){var op=proto.play;proto.play=function(){try{this.muted=true;this.volume=0;}catch(e){}return op.apply(this,arguments);};proto.__cnEmbedMuted=true;}var nodes=win.document.querySelectorAll('video,audio');for(var i=0;i<nodes.length;i++){try{nodes[i].muted=true;nodes[i].volume=0;}catch(e){}}}catch(e){}}"
                 + "function overlays(win){try{var doc=win.document;if(!doc)return;var vw=(win.innerWidth||(doc.documentElement&&doc.documentElement.clientWidth)||360),vh=(win.innerHeight||(doc.documentElement&&doc.documentElement.clientHeight)||640);var all=doc.querySelectorAll('div,section,aside');for(var i=0;i<all.length;i++){try{var el=all[i];if(!el.style||el.__cnOverlayOk)continue;if(el.querySelector&&el.querySelector('video'))continue;var z=0;try{z=parseInt(win.getComputedStyle(el).zIndex,10)||0;}catch(e){}if(z<100)continue;var r=el.getBoundingClientRect();if(r.width>vw*0.7&&r.height>vh*0.7){el.style.setProperty('pointer-events','none','important');var op=1;try{op=parseFloat(win.getComputedStyle(el).opacity);}catch(e){}if(op<0.06)el.style.setProperty('visibility','hidden','important');el.__cnOverlayOk=true;}}catch(e){}}}catch(e){}}"
                 + "function players(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){var ids=doc.querySelectorAll('[id]');for(var i=0;i<ids.length;i++){try{var pl=win.jwplayer(ids[i].id);if(!pl)continue;var f='';try{var it=pl.getPlaylistItem();if(it)f=it.file||(it.sources&&it.sources[0]?it.sources[0].file:'');}catch(e){}if(!f){try{var q=pl.getPlaylist();if(q&&q.length)f=q[0].file||(q[0].sources&&q[0].sources[0]?q[0].sources[0].file:'');}catch(e){}}if(f)report(win,f);}catch(e){}}}try{if(win.Artplayer&&win.Artplayer.instances){var ks=Object.keys(win.Artplayer.instances);for(var k=0;k<ks.length;k++){try{var a=win.Artplayer.instances[ks[k]];if(a&&a.option&&a.option.url)report(win,a.option.url);}catch(e){}}}}catch(e){}try{if(win.Plyr&&win.Plyr.players){var ps=Object.keys(win.Plyr.players);for(var p=0;p<ps.length;p++){try{var y=win.Plyr.players[ps[p]];if(!y)continue;if(y.url)report(win,y.url);var sc=y.source&&y.source.sources;if(sc&&sc.length&&sc[0].src)report(win,sc[0].src);}catch(e){}}}}catch(e){}try{if(typeof win.videojs==='function'){var vs=doc.querySelectorAll('video-js,video');for(var v=0;v<vs.length;v++){try{var pj=win.videojs(vs[v]);if(pj&&pj.cache_&&pj.cache_.sources){for(var s=0;s<pj.cache_.sources.length;s++){if(pj.cache_.sources[s]&&pj.cache_.sources[s].src)report(win,pj.cache_.sources[s].src);}}}catch(e){}}}}catch(e){}}catch(e){}}"
                 + "function clickPlay(win){try{var doc=win.document;if(!doc)return;if(typeof win.jwplayer==='function'){try{var jp=win.jwplayer();if(jp&&jp.play)jp.play();}catch(e){}}var vids=doc.querySelectorAll('video');for(var v=0;v<vids.length;v++){try{var pr=vids[v].play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}}var now=Date.now();var sels=['#pbtn','.pbtn','.vjs-big-play-button','.jw-icon-display','.plyr__control--overlaid','[class*=\"play\" i]','video'];for(var s=0;s<sels.length;s++){var found=doc.querySelectorAll(sels[s]);for(var b=0;b<found.length;b++){var btn=found[b];if(btn.__cnEmbedClick&&now-btn.__cnEmbedClick<900)continue;btn.__cnEmbedClick=now;try{btn.click();}catch(e){}}}}catch(e){}}"
-                + "function hook(win){try{if(!win||!win.document)return;mute(win);clickPlay(win);overlays(win);players(win);if(win.__cnEmbedHook===win.document)return;win.__cnEmbedHook=win.document;"
+                + "function hook(win){try{if(!win||!win.document)return;mute(win);clickPlay(win);overlays(win);players(win);try{var vv=win.document.querySelectorAll('video');for(var q=0;q<vv.length;q++){try{var cu=vv[q].currentSrc||vv[q].src;if(cu)report(win,cu);}catch(e){}}}catch(e){}if(win.__cnEmbedHook===win.document)return;win.__cnEmbedHook=win.document;"
                 + "var of=win.fetch;if(typeof of==='function'){win.fetch=function(){var u=arguments[0];try{u=typeof u==='string'?u:(u&&u.url)||String(u);}catch(e){}report(win,u);return of.apply(this,arguments);};}"
                 + "var X=win.XMLHttpRequest;if(X&&X.prototype&&!X.prototype.__cnEmbedOpen){var oo=X.prototype.open;X.prototype.open=function(m,u){try{report(win,u);}catch(e){}return oo.apply(this,arguments);};X.prototype.__cnEmbedOpen=true;}"
                 + "var ME=win.HTMLMediaElement&&win.HTMLMediaElement.prototype;if(ME&&!ME.__cnEmbedSrc){try{var d=Object.getOwnPropertyDescriptor(ME,'src');if(d&&d.set){Object.defineProperty(ME,'src',{configurable:true,get:function(){return d.get.call(this);},set:function(v){try{report(win,v);}catch(e){}return d.set.call(this,v);}});}}catch(e){}ME.__cnEmbedSrc=true;}"
@@ -4185,10 +4188,10 @@ public class MainActivity extends BridgeActivity {
             return MainActivity.this.registerProxyStreamUrl(targetUrl, referer, origin, userAgent, cookie, streamType);
         }
 
-        /** v2: el proxy local reenvía cabeceras capturadas (x-xvs-playback) y no inventa Origin. */
+        /** v3: proxy v2 + captura local de Dood (MP4 tokenizado sin extensión). */
         @JavascriptInterface
         public int localProxyVersion() {
-            return 2;
+            return 3;
         }
 
         /** Reproductor unificado (celular): fuerza landscape al abrir y restaura al cerrar. */

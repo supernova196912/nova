@@ -18,7 +18,7 @@ var __async = (__this, __arguments, generator) => {
     step((generator = generator.apply(__this, __arguments)).next());
   });
 };
-const SHELL_CACHE = "novapelis-shell-v7";
+const SHELL_CACHE = "novapelis-shell-v8";
 const SHELL_FILES = [
   "./",
   "./index.html",

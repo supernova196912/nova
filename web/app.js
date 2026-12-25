@@ -176,6 +176,10 @@ function isNativeApp(){
     || (location.hostname === "localhost" && /Android/i.test(navigator.userAgent || "")));
 }
 function canUseOfflineDownloads(){ return isNativeApp() && !isTvMode && isVipEntitlement() && Boolean(window.CinenovaVault?.isMobileDownloadsSupported?.()); }
+function hasNativeLocalProxyV2(){
+  if (!isNativeApp()) return false;
+  try { return Number(window.CinenovaVault?.localProxyVersion?.() || 0) >= 2; } catch(e){ return false; }
+}
 function updateDeviceMode(){
   const ua = navigator.userAgent || "";
   const nativeApp = isNativeApp();
@@ -1995,7 +1999,8 @@ function gatewaySourcesUrl(type, id, season, episode){
   const numericId = String(id ?? "").match(/\d+/)?.[0] || "";
   if (!base || !numericId) return "";
   const platform = isTvMode ? "cn_tv=1" : (isNativeApp() ? "cn_app=1" : "");
-  const query = `lang=es-MX${platform ? `&${platform}` : ""}`;
+  const localProxy = hasNativeLocalProxyV2() ? "&lp=2" : "";
+  const query = `lang=es-MX${platform ? `&${platform}` : ""}${localProxy}`;
   return type === "tv"
     ? `${base}/v1/sources/tv/${numericId}/${Number(season) || 1}/${Number(episode) || 1}?${query}`
     : `${base}/v1/sources/movie/${numericId}?${query}`;
@@ -2141,6 +2146,11 @@ function tvShouldExtractOnDevice(candidate, gatewayUrl){
   if (!isNativeApp() || !gatewayUrl) return false;
   if (String(candidate?.kind || "").toLowerCase() !== "hls") return false;
   const server = String(candidate?.server || candidate?.label || "").toLowerCase();
+  if (hasNativeLocalProxyV2()){
+    const key2 = `lp2:${server || "generic"}`;
+    if (tvDeviceExtractFailures.has(key2)) return false;
+    return Boolean(directEmbedUrlOf(candidate));
+  }
   const key = server.includes("vimeos") ? "vimeos" : server.includes("vidhide") ? "vidhide" : "";
   if (!key || tvDeviceExtractFailures.has(key)) return false;
   return Boolean(directEmbedUrlOf(candidate));
@@ -3271,7 +3281,9 @@ function tvPlayCandidate(index, statusText, options = {}){
       if (embedUrl){
         const server = String(candidate.server || candidate.label || "").toLowerCase();
         state.extractFallbackUrl = url;
-        state.extractFallbackKey = server.includes("vimeos") ? "vimeos" : "vidhide";
+        state.extractFallbackKey = hasNativeLocalProxyV2()
+          ? `lp2:${server || "generic"}`
+          : (server.includes("vimeos") ? "vimeos" : "vidhide");
         tvStartEmbedExtraction(candidate, embedUrl, state.resumeAt, label);
         return;
       }

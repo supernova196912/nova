@@ -1182,6 +1182,7 @@ public class MainActivity extends BridgeActivity {
         String userAgent;
         String cookie;
         String streamType;
+        Map<String, String> extraHeaders;
     }
 
     /**
@@ -1219,6 +1220,12 @@ public class MainActivity extends BridgeActivity {
          *  propio proxy se codifica en proxied() y se decodifica en queryParam()). */
         String registerProxyStream(String targetUrl, String referer, String origin,
                                   String userAgent, String cookie, String streamType) {
+            return registerProxyStream(targetUrl, referer, origin, userAgent, cookie, streamType, null);
+        }
+
+        String registerProxyStream(String targetUrl, String referer, String origin,
+                                  String userAgent, String cookie, String streamType,
+                                  Map<String, String> extraHeaders) {
             if (serverSocket == null) return "";
             String url = targetUrl == null ? "" : targetUrl.trim();
             if (!url.startsWith("http://") && !url.startsWith("https://")) return "";
@@ -1229,6 +1236,8 @@ public class MainActivity extends BridgeActivity {
             session.userAgent = userAgent == null ? "" : userAgent.trim();
             session.cookie = cookie == null ? "" : cookie.trim();
             session.streamType = "mp4".equalsIgnoreCase(streamType) ? "mp4" : "m3u8";
+            session.extraHeaders = extraHeaders == null || extraHeaders.isEmpty()
+                ? null : new java.util.LinkedHashMap<>(extraHeaders);
             String sessionId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             sessions.put(sessionId, session);
             String name = "mp4".equals(session.streamType) ? "video.mp4" : "master.m3u8";
@@ -1462,11 +1471,26 @@ public class MainActivity extends BridgeActivity {
             if (agent.isEmpty()) agent = VAULT_USER_AGENT;
             link.setRequestProperty("User-Agent", agent);
             if (session.referer != null && !session.referer.isEmpty()) link.setRequestProperty("Referer", session.referer);
-            // Origin por defecto de la Web: el gateway y los CDNs ven novapelis.com,
-            // exactamente como cuando el reproductor corre en el navegador.
+            // Origin solo si el WebView lo envió realmente (Vimeos/VidHide
+            // rechazan un Origin inventado de novapelis.com).
             String origin = session.origin == null ? "" : session.origin.trim();
-            if (origin.isEmpty()) origin = "https://novapelis.com";
-            link.setRequestProperty("Origin", origin);
+            if (!origin.isEmpty()) link.setRequestProperty("Origin", origin);
+            // Cabeceras adicionales capturadas del request real (p. ej.
+            // x-xvs-playback de Vimeos, tokens de reproducción).
+            Map<String, String> extras = session.extraHeaders;
+            if (extras != null) {
+                for (Map.Entry<String, String> entry : extras.entrySet()) {
+                    String key = entry.getKey() == null ? "" : entry.getKey().trim();
+                    String value = entry.getValue() == null ? "" : entry.getValue().trim();
+                    if (key.isEmpty() || value.isEmpty()) continue;
+                    String lowerKey = key.toLowerCase(Locale.ROOT);
+                    if (lowerKey.equals("host") || lowerKey.equals("connection") || lowerKey.equals("content-length")
+                        || lowerKey.equals("transfer-encoding") || lowerKey.equals("accept-encoding")
+                        || lowerKey.equals("range") || lowerKey.equals("user-agent") || lowerKey.equals("referer")
+                        || lowerKey.equals("origin") || lowerKey.equals("cookie")) continue;
+                    try { link.setRequestProperty(key, value); } catch (Exception ignored) {}
+                }
+            }
             String cookie = session.cookie == null ? "" : session.cookie;
             if (cookie.isEmpty()) cookie = cookieForUrl(session.targetUrl);
             if (!cookie.isEmpty()) link.setRequestProperty("Cookie", cookie);
@@ -1692,8 +1716,21 @@ public class MainActivity extends BridgeActivity {
                                 String streamUrl = uri.toString();
                                 String referer = exactReferer(view, requestHeader(request, "Referer"));
                                 if (referer.trim().isEmpty()) referer = embedUrl;
+                                Map<String, String> extraHeaders = new java.util.LinkedHashMap<>();
+                                Map<String, String> requestHeaders = request.getRequestHeaders();
+                                if (requestHeaders != null) {
+                                    for (Map.Entry<String, String> entry : requestHeaders.entrySet()) {
+                                        if (entry.getKey() != null && entry.getValue() != null) {
+                                            String key = entry.getKey();
+                                            String lowerKey = key.toLowerCase(Locale.ROOT);
+                                            if (lowerKey.equals("host") || lowerKey.equals("connection")
+                                                || lowerKey.equals("content-length") || lowerKey.equals("accept-encoding")) continue;
+                                            extraHeaders.put(key, entry.getValue());
+                                        }
+                                    }
+                                }
                                 deliver(streamUrl, referer, requestHeader(request, "Origin"),
-                                    extractorUserAgent(view), "");
+                                    extractorUserAgent(view), "", extraHeaders);
                             }
                             return super.shouldInterceptRequest(view, request);
                         }
@@ -1713,7 +1750,8 @@ public class MainActivity extends BridgeActivity {
          * Entrega el primer stream válido ya envuelto en el proxy local: el WebView
          * reproduce http://127.0.0.1:<puerto>/live/... sin errores de CORS/Referer.
          */
-        void deliver(String streamUrl, String finalReferer, String origin, String userAgent, String cookie) {
+        void deliver(String streamUrl, String finalReferer, String origin, String userAgent, String cookie,
+                     Map<String, String> extraHeaders) {
             if (!isEmbedStreamUrl(streamUrl) || !finished.compareAndSet(false, true)) return;
             timeoutHandler.removeCallbacksAndMessages(null);
             String lower = streamUrl.toLowerCase(Locale.ROOT);
@@ -1724,7 +1762,7 @@ public class MainActivity extends BridgeActivity {
             WebView view = probe;
             String exactAgent = view == null ? userAgent : extractorUserAgent(view);
             String exactCookie = combinedCookies(streamUrl, referer);
-            String localUrl = registerProxyStreamUrl(streamUrl, referer, origin, exactAgent, exactCookie, type);
+            String localUrl = registerProxyStreamUrl(streamUrl, referer, origin, exactAgent, exactCookie, type, extraHeaders);
             CountDownLatch latch = syncLatch;
             if (latch != null) {
                 // Modo síncrono (descargas): entrega el stream ya registrado en el
@@ -1833,7 +1871,7 @@ public class MainActivity extends BridgeActivity {
             if (current == null || !requestId.equals(reportedId)) return;
             String referer = pageUrl == null ? "" : pageUrl.trim();
             String url = streamUrl == null ? "" : streamUrl.trim();
-            current.deliver(url, referer, "", "", cookieForUrl(url));
+            current.deliver(url, referer, "", "", cookieForUrl(url), null);
         }
     }
 
@@ -1956,9 +1994,15 @@ public class MainActivity extends BridgeActivity {
     /** Envuelve un stream (directo o capturado de un embed) en el proxy local. */
     private String registerProxyStreamUrl(String targetUrl, String referer, String origin,
                                           String userAgent, String cookie, String streamType) {
+        return registerProxyStreamUrl(targetUrl, referer, origin, userAgent, cookie, streamType, null);
+    }
+
+    private String registerProxyStreamUrl(String targetUrl, String referer, String origin,
+                                          String userAgent, String cookie, String streamType,
+                                          Map<String, String> extraHeaders) {
         LocalStreamProxy proxy = streamProxy;
         if (proxy == null || !proxy.isRunning()) return "";
-        return proxy.registerProxyStream(targetUrl, referer, origin, userAgent, cookie, streamType);
+        return proxy.registerProxyStream(targetUrl, referer, origin, userAgent, cookie, streamType, extraHeaders);
     }
 
     /** Registra un stream en LocalStreamProxy con sus cabeceras exactas; "" si es
@@ -4114,6 +4158,12 @@ public class MainActivity extends BridgeActivity {
         public String createLocalStreamUrl(String targetUrl, String referer, String origin,
                                            String userAgent, String cookie, String streamType) {
             return MainActivity.this.registerProxyStreamUrl(targetUrl, referer, origin, userAgent, cookie, streamType);
+        }
+
+        /** v2: el proxy local reenvía cabeceras capturadas (x-xvs-playback) y no inventa Origin. */
+        @JavascriptInterface
+        public int localProxyVersion() {
+            return 2;
         }
 
         /** Reproductor unificado (celular): fuerza landscape al abrir y restaura al cerrar. */

@@ -2128,10 +2128,11 @@ function localGatewayHlsUrl(candidate){
     const target = decodeBase64UrlText(parsed.searchParams.get("u") || "");
     const referer = decodeBase64UrlText(parsed.searchParams.get("r") || "");
     const credential = decodeBase64UrlText(parsed.searchParams.get("k") || "");
-    if (!/^https?:\/\//i.test(target) || !credential) return "";
+    if (!/^https?:\/\//i.test(target)) return "";
     if (typeof window.CinenovaVault?.createLocalStreamUrlWithHeaders !== "function") return "";
+    const headers = credential ? { "x-xvs-playback": credential } : {};
     const local = window.CinenovaVault.createLocalStreamUrlWithHeaders(
-      target, referer, "", "", "", "hls", JSON.stringify({ "x-xvs-playback": credential }));
+      target, referer, "", "", "", "hls", JSON.stringify(headers));
     return /^http:\/\/127\.0\.0\.1:\d+\//i.test(String(local || "")) ? String(local) : "";
   }catch(e){ return ""; }
 }

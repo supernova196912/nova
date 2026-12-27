@@ -2101,6 +2101,40 @@ function absoluteGatewayStreamUrl(raw){
   if (!base) return "";
   return base + (value.startsWith("/") ? value : "/" + value);
 }
+function decodeBase64UrlText(raw){
+  try{
+    let s = String(raw || "").replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    const bin = atob(s);
+    if (typeof TextDecoder === "function"){
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+    return decodeURIComponent(bin.split("").map(c => "%" + ("0" + c.charCodeAt(0).toString(16)).slice(-2)).join(""));
+  }catch(e){ return ""; }
+}
+/**
+ * HLS ya extraído por el gateway (/p/hls?u=...&r=...&k=...): en app/TV se
+ * decodifica la URL real del CDN y el proxy local la pide con Referer y
+ * x-xvs-playback. El manifiesto y los segmentos salen directo del CDN: 0 bytes
+ * de video por el VPS. Requiere createLocalStreamUrlWithHeaders (APK v1.8+).
+ */
+function localGatewayHlsUrl(candidate){
+  if (!isNativeApp()) return "";
+  try{
+    const parsed = new URL(String(candidate?.url || "").trim(), location.href);
+    if (!/\/p\/hls\/?$/.test(parsed.pathname)) return "";
+    const target = decodeBase64UrlText(parsed.searchParams.get("u") || "");
+    const referer = decodeBase64UrlText(parsed.searchParams.get("r") || "");
+    const credential = decodeBase64UrlText(parsed.searchParams.get("k") || "");
+    if (!/^https?:\/\//i.test(target) || !credential) return "";
+    if (typeof window.CinenovaVault?.createLocalStreamUrlWithHeaders !== "function") return "";
+    const local = window.CinenovaVault.createLocalStreamUrlWithHeaders(
+      target, referer, "", "", "", "hls", JSON.stringify({ "x-xvs-playback": credential }));
+    return /^http:\/\/127\.0\.0\.1:\d+\//i.test(String(local || "")) ? String(local) : "";
+  }catch(e){ return ""; }
+}
 /** Embed directo para el WebView oculto: directUrl, o el u= original si viene por /p/. */
 function directEmbedUrlOf(candidate){
   const direct = String(candidate?.directUrl ?? "").trim();
@@ -3287,6 +3321,19 @@ function tvPlayCandidate(index, statusText, options = {}){
     // como respaldo automático ante un error de red/CORS.
     const url = absoluteGatewayStreamUrl(candidate.url || candidate.directUrl);
     if (!url){ tvNextCandidate(state.resumeAt); return; }
+    // HLS extraído por el gateway con credencial (Vimeos/VideoApp): reproducir
+    // directo del CDN desde el proxy local, sin WebView extractor y sin VPS.
+    const localFromGateway = localGatewayHlsUrl(candidate);
+    if (localFromGateway){
+      state.extractFallbackUrl = url;
+      state.extractFallbackKey = `gateway:${String(candidate.server || candidate.label || "hls").toLowerCase()}`;
+      tvStartVideo(localFromGateway, "m3u8", {
+        resumeAt: state.resumeAt,
+        keepRecovery: options.keepRecovery,
+        statusText: label
+      });
+      return;
+    }
     // Vimeos/VidHide HLS: en app/TV se intenta extraer el embed en el propio
     // dispositivo (token atado a la IP del teléfono/TV y LocalStreamProxy),
     // evitando que el VPS mueva el video. Si falla, vuelve al gateway.

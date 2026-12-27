@@ -4202,6 +4202,37 @@ public class MainActivity extends BridgeActivity {
             return MainActivity.this.registerProxyStreamUrl(targetUrl, referer, origin, userAgent, cookie, streamType);
         }
 
+        /**
+         * Igual que createLocalStreamUrl pero con cabeceras extra del CDN
+         * (p. ej. x-xvs-playback de Vimeos/VideoApp). Permite reproducir el HLS
+         * ya extraído por el gateway directo del CDN en el dispositivo, sin
+         * retransmitir video por el VPS.
+         */
+        @JavascriptInterface
+        public String createLocalStreamUrlWithHeaders(String targetUrl, String referer, String origin,
+                                                      String userAgent, String cookie, String streamType,
+                                                      String headersJson) {
+            java.util.Map<String, String> extra = null;
+            try {
+                JSONObject obj = new JSONObject(headersJson == null || headersJson.trim().isEmpty() ? "{}" : headersJson);
+                if (obj.length() > 0) {
+                    extra = new java.util.LinkedHashMap<>();
+                    java.util.Iterator<String> keys = obj.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
+                        if (key == null || key.trim().isEmpty()) continue;
+                        String value = obj.optString(key, "");
+                        if (!value.isEmpty()) extra.put(key, value);
+                    }
+                    if (extra.isEmpty()) extra = null;
+                }
+            } catch (Exception ignored) {
+                extra = null;
+            }
+            return MainActivity.this.registerProxyStreamUrl(
+                targetUrl, referer, origin, userAgent, cookie, streamType, extra);
+        }
+
         /** v3: proxy v2 + captura local de Dood (MP4 tokenizado sin extensión). */
         @JavascriptInterface
         public int localProxyVersion() {

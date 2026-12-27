@@ -1773,6 +1773,17 @@ public class MainActivity extends BridgeActivity {
             });
         }
 
+        /** Entrega diferida desde el hook JS, tras dar prioridad a la intercepción de red con cabeceras. */
+        void queueDeliverFromJs(String streamUrl, String finalReferer) {
+            if (finished.get() || !isEmbedStreamUrl(streamUrl)) return;
+            final String url = streamUrl;
+            final String referer = finalReferer;
+            timeoutHandler.postDelayed(() -> {
+                if (finished.get()) return;
+                deliver(url, referer, "", "", cookieForUrl(url), null);
+            }, 650L);
+        }
+
         /**
          * Entrega el primer stream válido ya envuelto en el proxy local: el WebView
          * reproduce http://127.0.0.1:<puerto>/live/... sin errores de CORS/Referer.
@@ -1899,7 +1910,10 @@ public class MainActivity extends BridgeActivity {
             if (current == null || !requestId.equals(reportedId)) return;
             String referer = pageUrl == null ? "" : pageUrl.trim();
             String url = streamUrl == null ? "" : streamUrl.trim();
-            current.deliver(url, referer, "", "", cookieForUrl(url), null);
+            // Diferido: deja que shouldInterceptRequest entregue el mismo .m3u8 con
+            // sus cabeceras reales (x-xvs-playback de Vimeos). Si no hay intercepción
+            // de red (p. ej. Dood), se entrega igual a los 650 ms.
+            current.queueDeliverFromJs(url, referer);
         }
     }
 

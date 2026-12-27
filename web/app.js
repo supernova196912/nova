@@ -2132,12 +2132,12 @@ window.__onCinenovaEmbedResolved = (requestId, streamUrl, streamType) => {
   const state = tvPlayer;
   if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
-  state.extractFallbackUrl = "";
-  state.extractFallbackKey = "";
   const url = String(streamUrl || "").trim();
   const pendingResume = Number(state.pendingResumeAt) || 0;
   state.pendingResumeAt = 0;
   if (!/^https?:\/\//i.test(url)){ tvNextCandidate(pendingResume); return; }
+  // Conserva extractFallbackUrl/Key: si el stream local falla al reproducir,
+  // tvRecoverCurrentServer reintenta el mismo servidor por el HLS del gateway.
   tvStartVideo(url, String(streamType || "").toLowerCase() === "mp4" ? "mp4" : "m3u8", {
     resumeAt: pendingResume,
     statusText: pendingResume > 0.5 ? "Reanudando…" : "Cargando película…",
@@ -2161,24 +2161,31 @@ function tvShouldExtractOnDevice(candidate, gatewayUrl){
   if (!key || tvDeviceExtractFailures.has(key)) return false;
   return Boolean(directEmbedUrlOf(candidate));
 }
+function tvTryExtractGatewayFallback(state, resumeAt){
+  if (!state || state.extractFallbackTried) return false;
+  const fallbackUrl = String(state.extractFallbackUrl || "");
+  if (!fallbackUrl) return false;
+  state.extractFallbackTried = true;
+  state.extractFallbackUrl = "";
+  if (state.extractFallbackKey) tvDeviceExtractFailures.add(state.extractFallbackKey);
+  state.extractFallbackKey = "";
+  const candidate = state.candidates[state.index];
+  const target = Number.isFinite(Number(resumeAt)) ? Math.max(0, Number(resumeAt)) : tvResumeTime(state);
+  tvStartVideo(fallbackUrl, "m3u8", {
+    direct: { url: fallbackUrl, kind: "hls", referer: candidateRefererOf(candidate), origin: candidateOriginOf(candidate) },
+    resumeAt: target,
+    keepRecovery: false,
+    statusText: "Reintentando por gateway…"
+  });
+  return true;
+}
 window.__onCinenovaEmbedFailed = requestId => {
   const state = tvPlayer;
   if (!state || !state.pendingId || requestId !== state.pendingId) return;
   state.pendingId = "";
   const pendingResume = Number(state.pendingResumeAt) || 0;
   state.pendingResumeAt = 0;
-  const fallbackUrl = String(state.extractFallbackUrl || "");
-  if (fallbackUrl && !state.extractFallbackTried){
-    state.extractFallbackTried = true;
-    if (state.extractFallbackKey) tvDeviceExtractFailures.add(state.extractFallbackKey);
-    const candidate = state.candidates[state.index];
-    tvStartVideo(fallbackUrl, "m3u8", {
-      direct: { url: fallbackUrl, kind: "hls", referer: candidateRefererOf(candidate), origin: candidateOriginOf(candidate) },
-      resumeAt: pendingResume,
-      statusText: "Reintentando servidor…"
-    });
-    return;
-  }
+  if (tvTryExtractGatewayFallback(state, pendingResume)) return;
   state.extractFallbackUrl = "";
   state.extractFallbackKey = "";
   tvNextCandidate(pendingResume);
@@ -3027,6 +3034,7 @@ function tvRecoverCurrentServer(state, hls, data){
   const resume = tvResumeTime(state);
   const max = TV_RECOVERY_DELAYS.length;
   if (state.recoveryAttempts >= max){
+    if (tvTryExtractGatewayFallback(state, resume)) return true;
     tvNextCandidate(resume);
     return true;
   }

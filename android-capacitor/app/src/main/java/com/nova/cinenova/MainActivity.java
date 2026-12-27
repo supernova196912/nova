@@ -3680,56 +3680,75 @@ public class MainActivity extends BridgeActivity {
         }
 
         /**
-         * Intenta un candidato (directo o embed) y espera su resultado completo.
-         * Antes de aceptarlo valida dentro del mismo intento que el servidor
-         * entregue video real (master → variante → primer segmento): un .m3u8
-         * que responde 403/404/timeout/HTML se descarta y se sigue con el
-         * siguiente candidato, igual que hace el reproductor.
+         * Intenta un candidato (directo o embed) con reintentos automáticos en
+         * el MISMO servidor antes de pasar al siguiente: hasta 3 intentos de
+         * extracción/validación del primer segmento con espera creciente.
+         * DownloadTask repite además la descarga completa 3 veces en el mismo
+         * servidor; recién cuando ambos agotan intentos la cascada cambia.
          */
+        private static boolean waitCandidateRetry(long millis) {
+            try {
+                Thread.sleep(millis);
+                return true;
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+
         private boolean tryCandidate(DownloadRecord record, GatewayCandidate candidate,
                                      String gatewayUrl, String gatewayKey, String appOrigin,
                                      String prefetchedJson, List<String> failureLog) {
             if (candidate == null || candidate.url == null || candidate.url.isEmpty()) return false;
             String label = candidate.label == null || candidate.label.isEmpty() ? "servidor" : candidate.label;
-            // Proveedor bloqueado (>=3 segmentos o >=1 MB en disco): los demás
-            // servidores se ignoran para no borrar ni pisar lo ya descargado.
-            String locked = lockedProviderOf(record);
-            if (!locked.isEmpty() && !locked.equalsIgnoreCase(label)) {
-                Log.d("CinenovaVault", "Proveedor bloqueado (" + locked + "); se ignora el candidato " + label);
-                return false;
+            final int maxAttempts = 3;
+            String lastFailure = "sin enlace";
+            for (int attempt = 1; attempt <= maxAttempts; attempt += 1) {
+                if (cascadeStopped(record.itemId)) return false;
+                if (attempt > 1) {
+                    Log.d("CinenovaVault", "Reintento " + (attempt - 1) + "/" + (maxAttempts - 1)
+                        + " en el mismo servidor (" + label + ") para " + record.itemId);
+                    if (!waitCandidateRetry(attempt == 2 ? 1500L : 3000L)) return false;
+                }
+                StreamInfo info = "embed".equals(candidate.kind)
+                    ? extractEmbedStream(record.itemId, candidate)
+                    : directInfoOf(candidate);
+                if (info == null || info.url == null || info.url.isEmpty()) {
+                    lastFailure = "sin enlace";
+                    Log.d("CinenovaVault", "Candidato sin stream utilizable (" + label + "): " + candidate.url);
+                    continue;
+                }
+                // source.json reutiliza gateway/clave/origen y los candidatos del reproductor.
+                ensureGatewayContext(info, gatewayUrl, gatewayKey, appOrigin);
+                // hls/mp4 directos: misma sesión del LocalStreamProxy que el reproductor.
+                if (!"embed".equals(candidate.kind) && (info.proxyUrl == null || info.proxyUrl.isEmpty())) {
+                    info.proxyUrl = proxyUrlFor(info);
+                }
+                info.prefetchedSources = prefetchedJson == null ? "" : prefetchedJson;
+                info.userAgent = downloadUserAgent(info.userAgent);
+                // Proveedor que entregó el enlace: prioridad al reanudar o reintentar.
+                info.provider = label;
+                // La extracción tarda: si el usuario pausó o borró mientras tanto, no se descarga.
+                if (cascadeStopped(record.itemId)) return false;
+                // Validación del primer segmento: no basta con obtener una URL .m3u8.
+                String probeFailure = new DownloadTask(record, info, this).probeStream(label);
+                if (probeFailure != null) {
+                    lastFailure = probeFailure;
+                    Log.d("CinenovaVault", "Candidato descartado en la validación (" + label
+                        + ", intento " + attempt + "/" + maxAttempts + "): " + probeFailure);
+                    continue;
+                }
+                // El DownloadTask ya reintenta 3 veces la descarga completa en el
+                // mismo servidor; si aun así falla, se pasa al siguiente candidato.
+                if (runCandidateDownload(record, info)) return true;
+                DownloadRecord current = findRecord(record.itemId);
+                String reason = current == null || current.errorReason == null ? "" : current.errorReason;
+                lastFailure = reason.isEmpty() ? "sin enlace válido" : reason;
+                Log.d("CinenovaVault", "Candidato falló tras reintentos (" + label + "), se pasa al siguiente");
+                break;
             }
-            StreamInfo info = "embed".equals(candidate.kind)
-                ? extractEmbedStream(record.itemId, candidate)
-                : directInfoOf(candidate);
-            if (info == null || info.url == null || info.url.isEmpty()) {
-                logFailure(failureLog, label, "sin enlace");
-                Log.d("CinenovaVault", "Candidato sin stream utilizable (" + label + "): " + candidate.url);
-                return false;
-            }
-            // source.json reutiliza gateway/clave/origen y los candidatos del reproductor.
-            ensureGatewayContext(info, gatewayUrl, gatewayKey, appOrigin);
-            // hls/mp4 directos: misma sesión del LocalStreamProxy que el reproductor.
-            if (!"embed".equals(candidate.kind) && (info.proxyUrl == null || info.proxyUrl.isEmpty())) {
-                info.proxyUrl = proxyUrlFor(info);
-            }
-            info.prefetchedSources = prefetchedJson == null ? "" : prefetchedJson;
-            info.userAgent = downloadUserAgent(info.userAgent);
-            // Proveedor que entregó el enlace: prioridad al reanudar o reintentar.
-            info.provider = label;
-            // La extracción tarda: si el usuario pausó o borró mientras tanto, no se descarga.
-            if (cascadeStopped(record.itemId)) return false;
-            // Validación del primer segmento: no basta con obtener una URL .m3u8.
-            String probeFailure = new DownloadTask(record, info, this).probeStream(label);
-            if (probeFailure != null) {
-                logFailure(failureLog, label, probeFailure);
-                Log.d("CinenovaVault", "Candidato descartado en la validación (" + label + "): " + probeFailure);
-                return false;
-            }
-            if (runCandidateDownload(record, info)) return true;
-            DownloadRecord current = findRecord(record.itemId);
-            String reason = current == null || current.errorReason == null ? "" : current.errorReason;
-            logFailure(failureLog, label, reason.isEmpty() ? "sin enlace válido" : reason);
-            Log.d("CinenovaVault", "Candidato falló (" + label + "), se pasa al siguiente");
+            logFailure(failureLog, label, lastFailure);
+            Log.d("CinenovaVault", "Candidato agotado (" + label + "): " + lastFailure);
             return false;
         }
 
@@ -3742,21 +3761,12 @@ public class MainActivity extends BridgeActivity {
             synchronized (this) { startedItems.add(record.itemId); }
             String previousProvider = record.provider == null ? "" : record.provider.trim();
             String nextProvider = info.provider == null ? "" : info.provider.trim();
-            String locked = lockedProviderOf(record);
-            // Proveedor bloqueado (>=3 segmentos o >=1 MB en disco): nunca se
-            // cambia de servidor ni se borra lo descargado; la tarea se detiene
-            // en error conservando los .ts.cnv y el Reintentar continúa desde ahí.
-            if (!locked.isEmpty() && !nextProvider.isEmpty() && !locked.equalsIgnoreCase(nextProvider)) {
-                Log.d("CinenovaVault", "Proveedor bloqueado (" + locked + "); se rechaza " + nextProvider);
-                return false;
-            }
-            // Proveedor distinto (o salto de HLS a MP4) sin avance real: solo se
-            // limpian restos de <1 MB; con 3 segmentos o 1 MB bajados los .ts.cnv
-            // jamás se borran aunque el candidato inicial haya cambiado.
+            // Si el servidor actual agotó sus reintentos y la cascada cambia de
+            // proveedor, los segmentos del anterior son incompatibles: se limpian
+            // y la nueva descarga arranca estable desde cero en el nuevo servidor.
             boolean providerChanged = !previousProvider.isEmpty() && !nextProvider.isEmpty()
                     && !previousProvider.equalsIgnoreCase(nextProvider);
-            if ((providerChanged || ("mp4".equals(info.streamType) && !"mp4".equals(record.streamType)))
-                    && record.bytesDownloaded < 1_000_000L) {
+            if (providerChanged || ("mp4".equals(info.streamType) && !"mp4".equals(record.streamType))) {
                 clearVaultSegments(record, new File(vaultDir, record.itemId));
             }
             // source.json renueva las credenciales si venían vacías (descargas viejas).

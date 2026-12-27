@@ -527,7 +527,13 @@ public class MainActivity extends BridgeActivity {
             : "/v1/sources/movie/" + id;
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(origin + path);
+            // Misma variante nativa que el reproductor: si se consulta sin query el
+            // gateway responde la lista Web (solo VideoApp embed) y la descarga
+            // intenta extraer un embed → HTTP 403. Con cn_app/lp recibe los HLS
+            // que el gateway ya resolvió para el dispositivo.
+            String query = "?lang=es-MX&" + (tv ? "cn_tv=1" : "cn_app=1")
+                + "&lp=" + LOCAL_PROXY_VERSION;
+            URL url = new URL(origin + path + query);
             connection = (HttpURLConnection) url.openConnection();
             connection.setConnectTimeout(Math.max(1000, connectTimeoutMs));
             connection.setReadTimeout(Math.max(1000, readTimeoutMs));
@@ -2071,6 +2077,7 @@ public class MainActivity extends BridgeActivity {
         return local;
     }
 
+    private static final int LOCAL_PROXY_VERSION = 3;
     private static final String VAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final long VAULT_MIN_FREE_BYTES = 500_000_000L;
     private static final long VAULT_DAY_MS = 24L * 60 * 60 * 1000;
@@ -4246,7 +4253,7 @@ public class MainActivity extends BridgeActivity {
         /** v3: proxy v2 + captura local de Dood (MP4 tokenizado sin extensión). */
         @JavascriptInterface
         public int localProxyVersion() {
-            return 3;
+            return LOCAL_PROXY_VERSION;
         }
 
         /** Reproductor unificado (celular): fuerza landscape al abrir y restaura al cerrar. */

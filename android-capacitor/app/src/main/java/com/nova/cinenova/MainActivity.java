@@ -24,6 +24,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -134,6 +135,24 @@ public class MainActivity extends BridgeActivity {
     private volatile String activeEmbedRequestId = "";
     private LiveStreamBridge liveBridge;
     private LocalStreamProxy streamProxy;
+    // Recuperación automática si el WebView/renderer se cuelga en TV.
+    private final Handler recoveryHandler = new Handler(Looper.getMainLooper());
+    private volatile long lastPlayerHeartbeatAt = 0L;
+    private volatile boolean activityResumed = false;
+    private volatile boolean recoveringWebView = false;
+    private final Runnable playerWatchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (recoveringWebView) return;
+            if (activityResumed && playerFullscreenActive && lastPlayerHeartbeatAt > 0L
+                    && SystemClock.elapsedRealtime() - lastPlayerHeartbeatAt > 15000L) {
+                Log.w("CinenovaRecovery", "TV sin heartbeat del reproductor; recuperando WebView");
+                recoverFromHang();
+                return;
+            }
+            recoveryHandler.postDelayed(this, 3000L);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -189,6 +208,13 @@ public class MainActivity extends BridgeActivity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 // Ventana principal: solo dominios propios; el resto se cancela sin Intent.
                 return shouldBlockMainNavigation(request);
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                Log.w("CinenovaRecovery", "Renderer del WebView caído; recreando Activity");
+                recoverFromHang();
+                return true;
             }
 
             @Override
@@ -254,6 +280,28 @@ public class MainActivity extends BridgeActivity {
             }
         };
         webView.setWebChromeClient(fullscreenChromeClient);
+        recoveryHandler.postDelayed(playerWatchdog, 3000L);
+    }
+
+    /** Recupera la app cuando el WebView/renderer queda colgado: recrea la
+     *  Activity limpia en vez de dejar pantalla negra o expulsar al usuario. */
+    private void recoverFromHang() {
+        if (recoveringWebView || isFinishing() || isDestroyed()) return;
+        recoveringWebView = true;
+        playerFullscreenActive = false;
+        recoveryHandler.removeCallbacksAndMessages(null);
+        try { cancelEmbedExtraction(""); } catch (Exception ignored) {}
+        runOnUiThread(() -> {
+            try {
+                WebView webView = bridge == null ? null : bridge.getWebView();
+                if (webView != null) webView.stopLoading();
+            } catch (Exception ignored) {}
+            try {
+                recreate();
+            } catch (Exception error) {
+                finish();
+            }
+        });
     }
 
     private boolean isAllowedNavigation(Uri uri) {
@@ -839,6 +887,7 @@ public class MainActivity extends BridgeActivity {
         if (active == playerFullscreenActive) return;
         if (active) {
             playerFullscreenActive = true;
+            lastPlayerHeartbeatAt = SystemClock.elapsedRealtime();
             playerPreviousRequestedOrientation = getRequestedOrientation();
             playerPreviousSystemUiVisibility = decor.getSystemUiVisibility();
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
@@ -852,6 +901,7 @@ public class MainActivity extends BridgeActivity {
             );
         } else {
             playerFullscreenActive = false;
+            lastPlayerHeartbeatAt = 0L;
             setRequestedOrientation(playerPreviousRequestedOrientation);
             decor.setSystemUiVisibility(playerPreviousSystemUiVisibility);
         }
@@ -865,7 +915,13 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void setPlayerFullscreen(boolean active) {
+            if (active) lastPlayerHeartbeatAt = SystemClock.elapsedRealtime();
             runOnUiThread(() -> MainActivity.this.setPlayerFullscreen(active));
+        }
+
+        @JavascriptInterface
+        public void playerHeartbeat() {
+            lastPlayerHeartbeatAt = SystemClock.elapsedRealtime();
         }
     }
 
@@ -895,10 +951,10 @@ public class MainActivity extends BridgeActivity {
             else super.onBackPressed();
             return;
         }
-        // Si el WebView quedó colgado (p.ej. tras un congelamiento de video),
-        // Atrás no puede quedar bloqueado: tras 1.2 s sin respuesta cerramos la Activity.
+        // Si el WebView quedó colgado, Atrás no debe expulsar ni congelar la app:
+        // tras 1.2 s sin respuesta se recrea la Activity limpia (vuelve al menú).
         final boolean[] answered = {false};
-        final Runnable fallback = () -> { if (!answered[0]) finish(); };
+        final Runnable fallback = () -> { if (!answered[0]) recoverFromHang(); };
         webView.postDelayed(fallback, 1200);
         webView.evaluateJavascript(
             "window.onAndroidBackPressed ? window.onAndroidBackPressed() : false",
@@ -956,7 +1012,7 @@ public class MainActivity extends BridgeActivity {
                             // Atrás durante el reproductor: si el WebView no responde
                             // (video congelado), cerrar la Activity en vez de consumir la tecla.
                             final boolean[] answered = {false};
-                            final Runnable fallback = () -> { if (!answered[0]) finish(); };
+                            final Runnable fallback = () -> { if (!answered[0]) recoverFromHang(); };
                             webView.postDelayed(fallback, 1600);
                             webView.evaluateJavascript(script, result -> {
                                 answered[0] = true;
@@ -975,7 +1031,21 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        if (playerFullscreenActive) lastPlayerHeartbeatAt = SystemClock.elapsedRealtime();
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        super.onPause();
+    }
+
+    @Override
     public void onDestroy() {
+        recoveryHandler.removeCallbacksAndMessages(null);
         cancelEmbedExtraction("");
         if (vault != null) vault.shutdown();
         if (liveBridge != null) liveBridge.shutdown();

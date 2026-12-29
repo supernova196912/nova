@@ -2464,7 +2464,11 @@ function tvStartWatchdog(state){
   if (!state) return;
   if (state.watchdogTimer) clearInterval(state.watchdogTimer);
   tvResetWatchdog(state);
+  try { window.CinenovaTvRemote?.playerHeartbeat?.(); } catch(e){}
   state.watchdogTimer = setInterval(() => {
+    // Latido para el vigilante nativo de Android: si el WebView se cuelga y
+    // deja de latir, MainActivity recrea la app limpia en vez de quedar negra.
+    try { window.CinenovaTvRemote?.playerHeartbeat?.(); } catch(e){}
     const live = tvPlayer;
     if (!live || live !== state || state.error) return;
     if (document.hidden){ tvResetWatchdog(state); return; }
